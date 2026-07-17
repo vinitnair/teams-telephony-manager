@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" fill="none" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Abstract violet network background">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1600" y2="1000" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2b0b3f"/>
+      <stop offset="0.5" stop-color="#5b1a8f"/>
+      <stop offset="1" stop-color="#7c1f6e"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1250 180) rotate(120) scale(620)">
+      <stop offset="0" stop-color="#e879f9" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#e879f9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(220 860) rotate(-45) scale(560)">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowC" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(820 520) rotate(90) scale(700)">
+      <stop offset="0" stop-color="#c026d3" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#c026d3" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="56" height="56" patternUnits="userSpaceOnUse">
+      <path d="M56 0H0V56" fill="none" stroke="#ffffff" stroke-opacity="0.05" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#bg)"/>
+  <rect width="1600" height="1000" fill="url(#grid)"/>
+  <rect width="1600" height="1000" fill="url(#glowA)"/>
+  <rect width="1600" height="1000" fill="url(#glowB)"/>
+  <rect width="1600" height="1000" fill="url(#glowC)"/>
+
+  <!-- Network mesh: connecting nodes evoke a global voice fabric -->
+  <g stroke="#f5d0fe" stroke-opacity="0.28" stroke-width="1.4">
+    <path d="M180 240 L470 360 L760 250 L1080 400 L1360 300"/>
+    <path d="M120 620 L410 560 L470 360 L700 640 L1010 700 L1080 400"/>
+    <path d="M700 640 L760 250"/>
+    <path d="M410 560 L120 620 L300 840 L640 820 L1010 700 L1300 780 L1360 300"/>
+    <path d="M640 820 L700 640"/>
+  </g>
+  <g fill="#fbcfe8">
+    <circle cx="180" cy="240" r="6" fill-opacity="0.9"/>
+    <circle cx="470" cy="360" r="7" fill-opacity="0.95"/>
+    <circle cx="760" cy="250" r="6" fill-opacity="0.9"/>
+    <circle cx="1080" cy="400" r="8" fill-opacity="1"/>
+    <circle cx="1360" cy="300" r="6" fill-opacity="0.85"/>
+    <circle cx="120" cy="620" r="6" fill-opacity="0.85"/>
+    <circle cx="410" cy="560" r="7" fill-opacity="0.95"/>
+    <circle cx="700" cy="640" r="8" fill-opacity="1"/>
+    <circle cx="1010" cy="700" r="7" fill-opacity="0.95"/>
+    <circle cx="300" cy="840" r="6" fill-opacity="0.85"/>
+    <circle cx="640" cy="820" r="6" fill-opacity="0.9"/>
+    <circle cx="1300" cy="780" r="6" fill-opacity="0.85"/>
+  </g>
+  <g fill="#ffffff" fill-opacity="0.9">
+    <circle cx="1080" cy="400" r="3"/>
+    <circle cx="700" cy="640" r="3"/>
+    <circle cx="470" cy="360" r="3"/>
+  </g>
+</svg>
