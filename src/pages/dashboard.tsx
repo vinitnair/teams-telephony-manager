@@ -10,7 +10,9 @@ import {
   X,
   Clock3,
   LayoutDashboard,
+  RefreshCw,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { StatusBadge } from '@/components/status-badge';
@@ -195,9 +197,9 @@ function KPICard({ title, value, subtitle, icon: Icon, iconClassName, iconWrapCl
 export default function Dashboard() {
   const [selectedLocation, setSelectedLocation] = useState<string>('all');
   const { data: currentUser } = useUser();
-  const { data: phoneNumbers, isLoading: phonesLoading } = useTeamsPhoneNumberAssignmentsList();
+  const { data: phoneNumbers, isLoading: phonesLoading, refetch: refetchPhones, isFetching: phonesFetching } = useTeamsPhoneNumberAssignmentsList();
   const { data: locations, isLoading: locationsLoading } = useTeamsApprovedLocationsList();
-  const { data: assignments, isLoading: assignmentsLoading } = useTelephonyAssignmentExtensionList();
+  const { data: assignments, isLoading: assignmentsLoading, refetch: refetchAssignments, isFetching: assignmentsFetching } = useTelephonyAssignmentExtensionList();
 
 
   const isLoading = phonesLoading || locationsLoading || assignmentsLoading;
@@ -424,6 +426,15 @@ export default function Dashboard() {
         className="mb-4"
         actions={
           <>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => { refetchPhones(); refetchAssignments(); }}
+              disabled={phonesFetching || assignmentsFetching}
+              title="Refresh records"
+            >
+              <RefreshCw className={`h-4 w-4 ${phonesFetching || assignmentsFetching ? 'animate-spin' : ''}`} />
+            </Button>
             <div className="hidden sm:flex items-center gap-2 rounded-lg border border-border/70 bg-card/80 px-3 py-2 text-xs text-muted-foreground">
               <Clock3 className="h-3.5 w-3.5 text-primary" />
               Updated {summarySnapshotTime}

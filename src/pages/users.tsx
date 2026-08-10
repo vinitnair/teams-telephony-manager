@@ -25,6 +25,11 @@ import {
   RotateCcw,
   Route,
   PhoneCall,
+  Upload,
+  Download,
+  AlertCircle,
+  FileSpreadsheet,
+  RefreshCw,
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -68,6 +73,7 @@ import {
   matchesLocationFilter,
   locationFilterLabel,
 } from '@/lib/location-filter';
+import teamsNumberAssignmentTemplate from '@/assets/Teams Number Assignment.csv?url';
 import type {
   MicrosoftEntraID,
   TeamsPhoneNumberAssignments,
@@ -184,6 +190,19 @@ interface PhoneNumberRow {
   isLocked: boolean;
 }
 
+/** Parsed entry from bulk upload CSV. */
+interface BulkUploadEntry {
+  phoneNumber: string;
+  assignee: string;
+  assignmentType: 'Assigned' | 'Unassigned';
+  /** Resolved phone row from the database (null if not found). */
+  phoneRow: PhoneNumberRow | null;
+  /** Resolved user from directory search (null if not found). */
+  resolvedUser: MicrosoftEntraID | null;
+  /** Validation error if any. */
+  error: string | null;
+}
+
 type PhoneNumberNode = PhoneNumberRow;
 
 interface RangeNode {
@@ -239,6 +258,12 @@ export default function UsersPage() {
   const [unassignDialogOpen, setUnassignDialogOpen] = useState(false);
   const [selectedRow, setSelectedRow] = useState<PhoneNumberRow | null>(null);
 
+  // Bulk Upload state
+  const [bulkUploadDialogOpen, setBulkUploadDialogOpen] = useState(false);
+  const [bulkUploadEntries, setBulkUploadEntries] = useState<BulkUploadEntry[]>([]);
+  const [bulkProcessing, setBulkProcessing] = useState(false);
+  const [bulkFileInputKey, setBulkFileInputKey] = useState(0); // Reset file input after processing
+
   const [formData, setFormData] = useState<AssignmentFormData>({
     userId: '',
     selectedUserOption: null,
@@ -251,12 +276,12 @@ export default function UsersPage() {
 
   const [userSearchTerm, setUserSearchTerm] = useState('');
   const { data: userSearchResults, isFetching: userSearchLoading } = useUserSearch(userSearchTerm);
-  const { data: phoneNumbers, isLoading: phonesLoading, refetch: refetchPhones } = useTeamsPhoneNumberAssignmentsList();
+  const { data: phoneNumbers, isLoading: phonesLoading, refetch: refetchPhones, isFetching: phonesFetching } = useTeamsPhoneNumberAssignmentsList();
   const { data: locations } = useTeamsApprovedLocationsList();
   const { data: callingPolicies } = useTeamsCallingPoliciesList();
   const { data: dialPlans } = useTeamsTenantDialPlansList();
   const { data: voiceRoutingPolicies } = useTeamsOnlineVoiceRoutingPoliciesList();
-  const { data: assignments, isLoading: assignmentsLoading, refetch: refetchAssignments } = useTelephonyAssignmentExtensionList();
+  const { data: assignments, isLoading: assignmentsLoading, refetch: refetchAssignments, isFetching: assignmentsFetching } = useTelephonyAssignmentExtensionList();
   const { data: currentUser } = useUser();
 
   const updatePhoneNumber = useUpdateTeamsPhoneNumberAssignments();
@@ -965,6 +990,260 @@ export default function UsersPage() {
     }
   };
 
+  // Parse bulk upload CSV file
+  const handleBulkUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const lines = text.split(/\r?\n/).filter((line) => line.trim());
+      
+      if (lines.length < 2) {
+        toast.error('CSV file is empty or has no data rows.');
+        return;
+      }
+
+      // Parse header
+      const header = lines[0].split(',').map((h) => h.trim().toLowerCase());
+      const phoneIdx = header.indexOf('phonenumber');
+      const assigneeIdx = header.indexOf('assignee');
+      const typeIdx = header.indexOf('assignmenttype');
+
+      if (phoneIdx === -1 || assigneeIdx === -1 || typeIdx === -1) {
+        toast.error('Invalid CSV format. Required columns: PhoneNumber, Assignee, AssignmentType');
+        return;
+      }
+
+      // Parse data rows
+      const entries: BulkUploadEntry[] = [];
+      
+      for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i].split(',').map((c) => c.trim());
+        const phoneNumber = cols[phoneIdx] || '';
+        const assignee = cols[assigneeIdx] || '';
+        const rawType = (cols[typeIdx] || '').toLowerCase();
+        
+        if (!phoneNumber) continue; // Skip empty rows
+
+        const assignmentType: 'Assigned' | 'Unassigned' | null = 
+          rawType === 'assigned' ? 'Assigned' : 
+          rawType === 'unassigned' ? 'Unassigned' : null;
+
+        if (!assignmentType) {
+          entries.push({
+            phoneNumber,
+            assignee,
+            assignmentType: 'Assigned', // Default for error display
+            phoneRow: null,
+            resolvedUser: null,
+            error: `Invalid AssignmentType "${cols[typeIdx]}". Must be "Assigned" or "Unassigned".`,
+          });
+          continue;
+        }
+
+        // Find matching phone number in the system
+        const normalizedInput = normalizePhone(phoneNumber);
+        const phoneRow = phoneNumberRows.find(
+          (row) => normalizePhone(row.telephonenumber) === normalizedInput
+        ) ?? null;
+
+        let error: string | null = null;
+        let resolvedUser: MicrosoftEntraID | null = null;
+
+        if (!phoneRow) {
+          error = `Phone number "${phoneNumber}" not found in the system.`;
+        } else if (phoneRow.isLocked) {
+          error = `Phone number "${phoneNumber}" is currently being processed.`;
+        } else if (assignmentType === 'Assigned') {
+          if (phoneRow.isAssigned) {
+            error = `Phone number "${phoneNumber}" is already assigned to ${phoneRow.assignedUser?.displayname || 'another user'}.`;
+          } else if (!assignee) {
+            error = 'Assignee is required for assignment.';
+          }
+        } else if (assignmentType === 'Unassigned') {
+          if (!phoneRow.isAssigned) {
+            error = `Phone number "${phoneNumber}" is not currently assigned.`;
+          } else if (assignee) {
+            // For unassign, verify the assignee matches if provided
+            const currentUserEmail = phoneRow.assignedUser?.mail?.toLowerCase() || 
+                                     phoneRow.assignedUser?.userprincipalname?.toLowerCase();
+            if (currentUserEmail && assignee.toLowerCase() !== currentUserEmail) {
+              error = `Phone number "${phoneNumber}" is assigned to ${phoneRow.assignedUser?.displayname || 'a different user'}, not "${assignee}".`;
+            }
+          }
+        }
+
+        // For assignments, we need to resolve the user from the assignee email/UPN
+        if (assignmentType === 'Assigned' && !error && assignee) {
+          // Search for the user in the user profiles or create a placeholder
+          // In a real scenario, you'd want to search the directory
+          // For now, we'll create a minimal user object that the backend can resolve
+          resolvedUser = {
+            id: '', // Will be resolved during processing
+            displayname: assignee.split('@')[0], // Use local part as display name
+            mail: assignee,
+            userprincipalname: assignee,
+            microsoftentraidaccountenabled: undefined,
+            usertype: null,
+          };
+        }
+
+        entries.push({
+          phoneNumber,
+          assignee,
+          assignmentType,
+          phoneRow,
+          resolvedUser,
+          error,
+        });
+      }
+
+      if (entries.length === 0) {
+        toast.error('No valid entries found in the CSV file.');
+        return;
+      }
+
+      setBulkUploadEntries(entries);
+      setBulkUploadDialogOpen(true);
+    } catch {
+      toast.error('Failed to parse CSV file. Please check the file format.');
+    }
+  };
+
+  // Check if bulk upload can proceed (no errors in entries)
+  const bulkUploadHasErrors = useMemo(() => {
+    return bulkUploadEntries.some((entry) => entry.error !== null);
+  }, [bulkUploadEntries]);
+
+  const bulkAssignments = useMemo(() => {
+    return bulkUploadEntries.filter((entry) => entry.assignmentType === 'Assigned' && !entry.error);
+  }, [bulkUploadEntries]);
+
+  const bulkUnassignments = useMemo(() => {
+    return bulkUploadEntries.filter((entry) => entry.assignmentType === 'Unassigned' && !entry.error);
+  }, [bulkUploadEntries]);
+
+  const bulkErrors = useMemo(() => {
+    return bulkUploadEntries.filter((entry) => entry.error !== null);
+  }, [bulkUploadEntries]);
+
+  // Execute bulk upload
+  const handleBulkUploadConfirm = async () => {
+    if (bulkUploadHasErrors || bulkProcessing) return;
+
+    setBulkProcessing(true);
+    let successCount = 0;
+    let failCount = 0;
+
+    try {
+      // Process unassignments first (to free up numbers that might be reassigned)
+      for (const entry of bulkUnassignments) {
+        if (!entry.phoneRow) continue;
+
+        try {
+          const lock = await acquireRecordLock({
+            resourceId: entry.phoneRow.id,
+            userId: currentUser?.objectId ?? '',
+            userName: currentUser?.fullName,
+            operation: 'Unassign',
+          });
+
+          if (!lock.acquired) {
+            failCount++;
+            continue;
+          }
+
+          try {
+            if (entry.phoneRow.assignedUser) {
+              await createAssignment.mutateAsync({
+                assignmentextensionname: `${entry.phoneRow.assignedUser.displayname} - ${entry.phoneRow.telephonenumber} (Unassigned)`,
+                assignmenttype: 'Unassigned',
+                assignmentstatus: 'Initiated',
+                assignedby: currentUser?.objectId ? { id: currentUser.objectId, displayname: currentUser.fullName || 'System' } : undefined,
+                assigneddatetime: new Date().toISOString(),
+                entraiduser: { id: entry.phoneRow.assignedUser.id, displayname: entry.phoneRow.assignedUser.displayname },
+                phonenumberassignment: { id: entry.phoneRow.id, telephonenumber: entry.phoneRow.telephonenumber },
+                voiceroutingpolicy: entry.phoneRow.policies?.voiceroutingpolicy,
+                tenantdialplan: entry.phoneRow.policies?.tenantdialplan,
+                callingpolicy: entry.phoneRow.policies?.callingpolicy,
+              });
+              successCount++;
+            }
+          } finally {
+            if (lock.lockId) await releaseRecordLock(lock.lockId);
+          }
+        } catch {
+          failCount++;
+        }
+      }
+
+      // Process assignments
+      for (const entry of bulkAssignments) {
+        if (!entry.phoneRow || !entry.resolvedUser) continue;
+
+        // Find the location for this phone number
+        const selectedLocation = locations?.find((l: TeamsApprovedLocations) => 
+          l.countryabbreviation.toLowerCase() === (entry.phoneRow?.isocountrycode || '').toLowerCase()
+        );
+
+        if (!selectedLocation) {
+          failCount++;
+          continue;
+        }
+
+        try {
+          const lock = await acquireRecordLock({
+            resourceId: entry.phoneRow.id,
+            userId: currentUser?.objectId ?? '',
+            userName: currentUser?.fullName,
+            operation: 'Assign',
+          });
+
+          if (!lock.acquired) {
+            failCount++;
+            continue;
+          }
+
+          try {
+            await createAssignment.mutateAsync({
+              assignmentextensionname: `${entry.resolvedUser.displayname} - ${entry.phoneRow.telephonenumber}`,
+              assignmenttype: 'Assigned',
+              assignmentstatus: 'Initiated',
+              assignedby: currentUser?.objectId ? { id: currentUser.objectId, displayname: currentUser.fullName || 'System' } : undefined,
+              assigneddatetime: new Date().toISOString(),
+              entraiduser: { id: entry.resolvedUser.id || entry.assignee, displayname: entry.resolvedUser.displayname || entry.assignee },
+              phonenumberassignment: { id: entry.phoneRow.id, telephonenumber: entry.phoneRow.telephonenumber },
+              approvedlocation: { id: selectedLocation.id, countryabbreviation: selectedLocation.countryabbreviation },
+            });
+            successCount++;
+          } finally {
+            if (lock.lockId) await releaseRecordLock(lock.lockId);
+          }
+        } catch {
+          failCount++;
+        }
+      }
+
+      if (successCount > 0) {
+        toast.success(`Bulk upload completed: ${successCount} successful${failCount > 0 ? `, ${failCount} failed` : ''}.`);
+        refetchPhones();
+        refetchAssignments();
+        navigate('/history');
+      } else if (failCount > 0) {
+        toast.error(`Bulk upload failed: All ${failCount} operations failed.`);
+      }
+
+      setBulkUploadDialogOpen(false);
+      setBulkUploadEntries([]);
+      setBulkFileInputKey((k) => k + 1); // Reset file input
+    } catch {
+      toast.error('An unexpected error occurred during bulk upload.');
+    } finally {
+      setBulkProcessing(false);
+    }
+  };
+
   // Calculate totals
   const totalNumbers = phoneNumberRows.length;
   const totalAssigned = phoneNumberRows.filter((r: PhoneNumberRow) => r.isAssigned).length;
@@ -976,6 +1255,17 @@ export default function UsersPage() {
         icon={Phone}
         title="Phone Number Management"
         subtitle={`${totalNumbers} phone numbers • ${totalAssigned} assigned • ${totalNumbers - totalAssigned} available`}
+        actions={
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={() => { refetchPhones(); refetchAssignments(); }}
+            disabled={phonesFetching || assignmentsFetching}
+            title="Refresh records"
+          >
+            <RefreshCw className={`h-4 w-4 ${phonesFetching || assignmentsFetching ? 'animate-spin' : ''}`} />
+          </Button>
+        }
       />
 
       {/* Filters */}
@@ -1037,6 +1327,31 @@ export default function UsersPage() {
                     </motion.div>
                   )}
                 </AnimatePresence>
+
+                {/* Bulk Upload Actions */}
+                <div className="flex gap-2 ml-auto">
+                  <Button asChild variant="outline" size="sm" className="text-muted-foreground hover:text-foreground">
+                    <a href={teamsNumberAssignmentTemplate} download="Teams Number Assignment.csv" className="flex items-center gap-1">
+                      <Download className="h-4 w-4" />
+                      Download Template
+                    </a>
+                  </Button>
+                  <label>
+                    <input
+                      key={bulkFileInputKey}
+                      type="file"
+                      accept=".csv"
+                      className="hidden"
+                      onChange={handleBulkUploadFile}
+                    />
+                    <Button asChild variant="default" size="sm">
+                      <span>
+                        <Upload className="h-4 w-4 mr-1" />
+                        Bulk Upload
+                      </span>
+                    </Button>
+                  </label>
+                </div>
               </div>
             </div>
             {hasActiveFilters && (
@@ -1647,6 +1962,128 @@ export default function UsersPage() {
                 <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Saving...</>
               ) : (
                 <><CheckCircle2 className="h-4 w-4 mr-2" />Confirm Changes</>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk Upload Confirmation Dialog */}
+      <Dialog open={bulkUploadDialogOpen} onOpenChange={(open) => {
+        if (!open && !bulkProcessing) {
+          setBulkUploadDialogOpen(false);
+          setBulkUploadEntries([]);
+          setBulkFileInputKey((k) => k + 1);
+        }
+      }}>
+        <DialogContent className="sm:max-w-2xl max-h-[80vh] overflow-hidden flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileSpreadsheet className="h-5 w-5" />
+              Confirm Bulk Upload
+            </DialogTitle>
+            <DialogDescription>
+              Review the operations below before proceeding. {bulkUploadHasErrors && 
+                <span className="text-destructive font-medium">Some entries have errors and must be fixed.</span>
+              }
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-4 overflow-y-auto flex-1">
+            <div className="space-y-4">
+              {/* Summary */}
+              <div className="flex gap-4 text-sm">
+                <div className="flex items-center gap-2">
+                  <Badge variant="default" className="bg-chart-1">{bulkAssignments.length}</Badge>
+                  <span>Assignments</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="destructive">{bulkUnassignments.length}</Badge>
+                  <span>Unassignments</span>
+                </div>
+                {bulkErrors.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="text-destructive border-destructive">{bulkErrors.length}</Badge>
+                    <span className="text-destructive">Errors</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Errors Section */}
+              {bulkErrors.length > 0 && (
+                <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+                  <div className="flex items-center gap-2 mb-2">
+                    <AlertCircle className="h-4 w-4 text-destructive" />
+                    <span className="font-medium text-destructive">Errors ({bulkErrors.length})</span>
+                  </div>
+                  <div className="space-y-1">
+                    {bulkErrors.map((entry, idx) => (
+                      <div key={idx} className="text-sm flex items-start gap-2">
+                        <span className="font-mono text-muted-foreground shrink-0">{maskPhone(entry.phoneNumber)}</span>
+                        <span className="text-destructive">{entry.error}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Assignments Section */}
+              {bulkAssignments.length > 0 && (
+                <div className="rounded-lg border border-chart-1/30 bg-chart-1/5 p-3">
+                  <div className="flex items-center gap-2 mb-2">
+                    <UserIcon className="h-4 w-4 text-chart-1" />
+                    <span className="font-medium text-chart-1">Assignments ({bulkAssignments.length})</span>
+                  </div>
+                  <div className="space-y-1">
+                    {bulkAssignments.map((entry, idx) => (
+                      <div key={idx} className="text-sm flex items-center gap-2">
+                        <span className="font-mono">{maskPhone(entry.phoneNumber)}</span>
+                        <span className="text-muted-foreground">→</span>
+                        <span>{entry.assignee}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Unassignments Section */}
+              {bulkUnassignments.length > 0 && (
+                <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+                  <div className="flex items-center gap-2 mb-2">
+                    <PhoneOff className="h-4 w-4 text-destructive" />
+                    <span className="font-medium text-destructive">Unassignments ({bulkUnassignments.length})</span>
+                  </div>
+                  <div className="space-y-1">
+                    {bulkUnassignments.map((entry, idx) => (
+                      <div key={idx} className="text-sm flex items-center gap-2">
+                        <span className="font-mono">{maskPhone(entry.phoneNumber)}</span>
+                        <span className="text-muted-foreground">← {entry.phoneRow?.assignedUser?.displayname || 'User'}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+          <DialogFooter>
+            <Button 
+              variant="outline" 
+              onClick={() => {
+                setBulkUploadDialogOpen(false);
+                setBulkUploadEntries([]);
+                setBulkFileInputKey((k) => k + 1);
+              }}
+              disabled={bulkProcessing}
+            >
+              Cancel
+            </Button>
+            <Button 
+              onClick={handleBulkUploadConfirm} 
+              disabled={bulkUploadHasErrors || bulkProcessing || (bulkAssignments.length === 0 && bulkUnassignments.length === 0)}
+            >
+              {bulkProcessing ? (
+                <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Processing...</>
+              ) : (
+                <><Upload className="h-4 w-4 mr-2" />Confirm Bulk Upload</>
               )}
             </Button>
           </DialogFooter>

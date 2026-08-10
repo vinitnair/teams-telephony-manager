@@ -16,6 +16,7 @@ import {
   Building2,
   UserPlus,
   UserMinus,
+  RefreshCw,
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -87,7 +88,7 @@ export default function HistoryPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = usePersistentState<PageSize>('tm.history.pageSize', 10);
 
-  const { data: assignments, isLoading } = useTelephonyAssignmentExtensionList();
+  const { data: assignments, isLoading, refetch, isFetching } = useTelephonyAssignmentExtensionList();
   const { data: locations } = useTeamsApprovedLocationsList();
   const { data: phoneNumbers } = useTeamsPhoneNumberAssignmentsList();
 
@@ -238,9 +239,20 @@ export default function HistoryPage() {
         title="Assignment History"
         subtitle="Track all telephony assignment actions"
         actions={
-          <Badge variant="secondary" className="h-8 px-3 text-sm">
-            {filteredAndSortedAssignments.length} records
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => refetch()}
+              disabled={isFetching}
+              title="Refresh records"
+            >
+              <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
+            </Button>
+            <Badge variant="secondary" className="h-8 px-3 text-sm">
+              {filteredAndSortedAssignments.length} records
+            </Badge>
+          </div>
         }
       />
 
