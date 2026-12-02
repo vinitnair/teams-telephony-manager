@@ -1,6 +1,6 @@
 # 03 · End-User Guide
 
-**Product:** Teams Telephony Management v2.0.0
+**Product:** Teams Telephony Management v2.0.1
 **Audience:** Telephony administrators and viewers
 
 This guide explains how to use the app day to day. It assumes the app has been

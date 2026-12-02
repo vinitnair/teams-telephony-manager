@@ -209,7 +209,9 @@ sequenceDiagram
 | `StartImport` | Entry point; triggers the import pipeline. |
 | `ImportInventoryFile` | Reads the SharePoint inventory file, buckets records by which of the three policies are set (so `@odata.bind` is only emitted for present lookups, never `null`), and bulk-upserts into `vn_phonenumbers` via `UpsertMultiple` chunked at 500. Emails `vn_AdminEmail` on failure. |
 | `ProcessInitiatedAssignment` | Reacts to assignment changes: on assign, stamps the user + three policy lookups onto the phone record (alternate-key binds); on unassign, clears them. Invokes the Azure Automation runbook for the Teams side. |
-| `BulkNumberUpload` | Bulk-loads number inventory from an uploaded file. |
+| `ProcessRangeImport` | Dataverse row (add-ranges request) | Re-validates a request from **Add Numbers**, creates missing country/site rows, adds numbers in batches, uploads them to Teams (`TTM-UploadPhoneNumbers`), records the result and emails the requester (admin in Cc). |
+| `ProcessExtensionImport` | Dataverse row (add-extensions request) | Adds extension numbers under their base number (`TTM-UploadExtensionNumbers`); an extension takes its base number's site. |
+| `ProcessInventoryOffboarding` | Dataverse row (removal request) | Works out the exact numbers server-side, refuses assigned numbers and bases that still have extensions, asks the approver, then releases the numbers in Teams (`TTM-ReleasePhoneNumbers`) and deletes the rows. |
 
 **Why the bucketing matters:** a Dataverse `UpsertMultiple` rejects a payload
 that contains an `@odata.bind` property set to `null`. So records are grouped by

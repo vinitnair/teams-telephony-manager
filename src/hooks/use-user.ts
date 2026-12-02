@@ -1,18 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { getContext } from '@microsoft/power-apps/app'
 import { Office365UsersService } from '@/generated'
-import { MASK_PII, SAMPLE_USER } from '@/lib/mask'
 
 export const useUser = () => {
   return useQuery({
     queryKey: ['user'],
     queryFn: async () => {
       const context = await getContext()
-      // For demos/screenshots (VITE_MASK_PII=true), show a sample identity
-      // instead of the real signed-in user.
-      if (MASK_PII) {
-        return { ...context.user, ...SAMPLE_USER }
-      }
       return context.user
     },
   })
@@ -29,9 +23,6 @@ export const useUserPhoto = () => {
     retry: false,
     staleTime: 1000 * 60 * 60,
     queryFn: async (): Promise<string | null> => {
-      // Suppress the real profile photo when masking so screenshots fall back
-      // to neutral initials.
-      if (MASK_PII) return null
       const context = await getContext()
       const userId = context.user?.objectId
       if (!userId) return null

@@ -19,19 +19,23 @@ Office 365 Users connector.
 - **Phone Number Management**: browse and manage phone numbers with a
   country to location to range hierarchy, searchable filters, and assignment actions.
 - **Assignment History**: searchable, sortable, paginated history of telephony
-  assignments.
+  assignments, labelled Assignment or Unassignment.
+- **Direct Routing extension numbers**: extensions appear under their base number
+  and can be added, assigned, unassigned and removed ([docs/EXTENSION-NUMBERS.md](docs/EXTENSION-NUMBERS.md)).
+- **Add Numbers**: add ranges or extensions from the app, with a preview and a
+  server-side re-check ([docs/INVENTORY-AND-OFFBOARDING.md](docs/INVENTORY-AND-OFFBOARDING.md)).
+- **Approval-controlled offboarding**: removals are released from Teams only after
+  the configured approver approves.
+- **Notifications**: assignment emails go to the user (requester in Cc), inventory
+  emails to the requester (admin in Cc), failures to the admin.
+
+**Current version: 2.0.1.** See the [release notes](docs/uat/04-Release-Notes-v2.0.md). Upgrading needs the solution
+and the [runbooks](runbooks/README.md) updated together.
 
 ## Screenshots
 
-Screenshots live in [docs/screenshots/](docs/screenshots/README.md). To capture your own:
-
-1. Run the app with PII masking enabled so no live tenant data is captured:
-   - PowerShell: `$env:VITE_MASK_PII='true'; npm start`
-   - bash/zsh: `VITE_MASK_PII=true npm start`
-
-   Then open the app in the Power Apps player (see [Set up in your own environment](#set-up-in-your-own-environment)).
-2. Take the screenshots (a 1366×768 / 16:9 window matches the images in this repo).
-3. Save PNGs as `dashboard.png`, `phone-numbers.png`, and `history.png` under `docs/screenshots/`.
+Screenshots live in [docs/screenshots/](docs/screenshots/README.md). They are from an earlier build of the same
+layout; capture your own with sample data (a 1366×768 / 16:9 window matches the images in this repo).
 
 **Dashboard**: inventory KPIs, phone numbers by location, 7‑day activity, and recent assignments.
 
@@ -45,13 +49,6 @@ Screenshots live in [docs/screenshots/](docs/screenshots/README.md). To capture 
 
 ![Assignment History](docs/screenshots/history.png)
 
-> **Data masking (screenshots only).** The `VITE_MASK_PII` flag exists **solely to produce
-> privacy-safe screenshots and demos** - it is not a security control and has no effect on
-> production. When set to `true` it masks phone numbers (e.g. `+•• ••• ••01`) and email
-> addresses (e.g. `a•••@•••.com`) and replaces the signed-in identity with a generic
-> **Admin User** (`admin@contoso.com`) throughout the UI. It is **off by default**; the app
-> shows real data normally and you should only enable it when capturing the images above.
-
 ## Architecture at a glance
 
 ```mermaid
@@ -60,7 +57,7 @@ flowchart LR
   app -->|read / write| dv[("Dataverse<br/>vn_ tables")]
   app -->|profile + directory search| o365["Office 365 Users"]
   app -->|start ingestion| start["StartImport flow"]
-  start --> imp["ImportInventoryFile /<br/>BulkNumberUpload flows"]
+  start --> imp["ImportInventoryFile flow"]
   imp -->|read inventory files| sp[("SharePoint<br/>document library")]
   imp -->|error alerts| mail["Office 365 Outlook"]
   imp -->|upsert records| dv
@@ -68,6 +65,10 @@ flowchart LR
   proc -->|invoke runbook| aa["Azure Automation<br/>Teams runbooks"]
   aa -->|Teams PowerShell cmdlets| teams["Microsoft Teams<br/>Direct Routing / PSTN"]
   proc -->|write back status| dv
+  app -->|requests| reqs["ProcessRangeImport /<br/>ProcessExtensionImport /<br/>ProcessInventoryOffboarding"]
+  reqs -->|upload or release| aa
+  reqs -->|approval + email| mail
+  reqs -->|update| dv
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full component and data-flow detail.
@@ -76,7 +77,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full component and data
 
 - React 19 + TypeScript + Vite
 - TanStack Query (data fetching/caching) and Jotai (state)
-- Tailwind CSS with a Microsoft-inspired blue theme
+- Tailwind CSS with a violet/fuchsia theme (colours are CSS variables in `src/index.css`)
 - Microsoft Power Apps SDK (`@microsoft/power-apps`) for the Dataverse host
 - Recharts for visualizations
 
@@ -189,8 +190,12 @@ specific to your environment. It is a guided wrapper around
   environment.
 - [docs/AZURE-AUTOMATION.md](docs/AZURE-AUTOMATION.md), Azure Automation account,
   identity, modules, runbook wiring, logging, and security.
-- [docs/RUNBOOKS.md](docs/RUNBOOKS.md), the eight PowerShell 7.2 Azure
-  Automation runbooks (assign/unassign, bulk upload, inventory/reference export):
+- [docs/EXTENSION-NUMBERS.md](docs/EXTENSION-NUMBERS.md), Direct Routing extension
+  numbers: rules, adding, assigning, removing.
+- [docs/INVENTORY-AND-OFFBOARDING.md](docs/INVENTORY-AND-OFFBOARDING.md), adding
+  ranges, removing numbers with approval, and who receives which email.
+- [docs/RUNBOOKS.md](docs/RUNBOOKS.md), the eleven PowerShell 7.2 Azure
+  Automation runbooks (assign/unassign, add numbers, release, inventory/reference export):
   inventory, parameters, processing logic, and the write-back contract. The
   source is version-controlled under [runbooks/](runbooks/README.md).
 - [docs/SECURITY-ROLE.md](docs/SECURITY-ROLE.md), the **Telephony Team User**

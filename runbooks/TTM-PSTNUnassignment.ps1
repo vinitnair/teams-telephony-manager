@@ -9,11 +9,24 @@
 
 param(
     [Parameter(Mandatory = $true)]
-    [string] $UserId
+    [ValidatePattern('^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')]
+    [string] $UserId,
+
+    # The number being removed. The runbook refuses to touch anything unless this user holds exactly this number.
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^\+[1-9]\d{6,14}(;ext=\d{1,8})?$')]
+    [string] $PhoneNumber
 )
 
 $ErrorActionPreference = "Stop"
-$TeamsPhoneSkuPart = "MCOEV"
+# Same setting as TTM-PSTNAssignment: SKU part numbers the solution manages (default MCOEV). Empty = remove no licence.
+$TeamsPhoneSkuParts = @('MCOEV')
+try {
+    $configured = Get-AutomationVariable -Name 'TTM-TeamsPhoneLicenseSkus' -ErrorAction Stop
+    if ($null -ne $configured) {
+        $TeamsPhoneSkuParts = @(([string]$configured).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+} catch { }
 
 function Get-GraphError {
     param($Exception)
@@ -31,6 +44,7 @@ function Get-GraphError {
 }
 
 $results = @()
+$who = $UserId
 
 try {
 
@@ -60,6 +74,27 @@ $headers = @{
     "Content-Type" = "application/json"
 }
 
+# Messages name the person, never the bare object id.
+try {
+    $person = Invoke-RestMethod -Method GET -Headers $headers `
+        -Uri "https://graph.microsoft.com/v1.0/users/$UserId`?`$select=displayName,mail,userPrincipalName"
+    $personMail = if ($person.mail) { $person.mail } else { $person.userPrincipalName }
+    $who = if ($person.displayName) { "$($person.displayName) ($personMail)" } else { "$personMail" }
+} catch { }
+
+################################################
+# CHECK THE USER REALLY HOLDS THIS NUMBER
+################################################
+
+$current = Get-CsPhoneNumberAssignment -TelephoneNumber $PhoneNumber -ErrorAction Stop
+$digits = $PhoneNumber.TrimStart('+')
+# Exactly one row for exactly this number, held by exactly this user.
+$rows = @($current | Where-Object { "$($_.TelephoneNumber)".TrimStart('+') -eq $digits })
+$holder = if ($rows.Count -eq 1) { [string]$rows[0].AssignedPstnTargetId } else { '' }
+if (-not $holder -or $holder.ToLower() -ne $UserId.ToLower()) {
+    throw "Refused: $PhoneNumber is not assigned to $who in Teams. Nothing was changed."
+}
+
 ################################################
 # REMOVE PHONE NUMBER
 ################################################
@@ -68,11 +103,12 @@ try {
 
     Remove-CsPhoneNumberAssignment `
         -Identity $UserId `
-        -RemoveAll | Out-Null
+        -PhoneNumber $PhoneNumber `
+        -PhoneNumberType DirectRouting | Out-Null
 
     $results += [PSCustomObject]@{
         assignmenttype     = "Phone Number Removal"
-        assignmentidentity = ""
+        assignmentidentity = $PhoneNumber
         assignmentstatus   = $true
         assignmenterrormsg = ""
     }
@@ -82,10 +118,12 @@ catch {
 
     $results += [PSCustomObject]@{
         assignmenttype     = "Phone Number Removal"
-        assignmentidentity = ""
+        assignmentidentity = $PhoneNumber
         assignmentstatus   = $false
         assignmenterrormsg = $_.Exception.Message
     }
+    # Do not strip the user's policies and licence while the number is still assigned.
+    throw "Phone number removal failed: $($_.Exception.Message)"
 
 }
 
@@ -191,22 +229,20 @@ try {
         -Uri "https://graph.microsoft.com/v1.0/users/$UserId/licenseDetails" `
         -Headers $headers
 
-    $targetLicense = $licenseDetails.value | Where-Object {
-        $_.skuPartNumber -eq $TeamsPhoneSkuPart
-    }
+    $targetLicenses = @($licenseDetails.value | Where-Object {
+        $TeamsPhoneSkuParts -contains $_.skuPartNumber
+    })
 
-    if (-not $targetLicense) {
+    if ($targetLicenses.Count -eq 0) {
 
         $licenseStatus = $true
 
     }
     else {
 
-        $skuId = $targetLicense.skuId
-
         $body = @{
             addLicenses    = @()
-            removeLicenses = @($skuId)
+            removeLicenses = @($targetLicenses | ForEach-Object { $_.skuId })
         } | ConvertTo-Json -Depth 5
 
         Invoke-RestMethod `
@@ -227,7 +263,7 @@ catch {
 
 $results += [PSCustomObject]@{
     assignmenttype     = "Teams Phone License Removal"
-    assignmentidentity = $TeamsPhoneSkuPart
+    assignmentidentity = ($TeamsPhoneSkuParts -join ',')
     assignmentstatus   = $licenseStatus
     assignmenterrormsg = $licenseErr
 }
@@ -240,7 +276,7 @@ catch {
 
     $results += [PSCustomObject]@{
         assignmenttype     = "Provisioning"
-        assignmentidentity = $UserId
+        assignmentidentity = $who
         assignmentstatus   = $false
         assignmenterrormsg = "Unassignment failed before completion: $fatalMsg"
     }
@@ -248,6 +284,6 @@ catch {
 }
 finally {
 
-Write-Output ($results | ConvertTo-Json -Compress)
+Write-Output (ConvertTo-Json -InputObject @($results) -Compress)
 
 }

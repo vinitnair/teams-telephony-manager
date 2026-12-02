@@ -1,5 +1,5 @@
-import { useMemo, useState, useEffect, useRef } from 'react';
-import { motion } from 'motion/react';
+import { useMemo, useState, useEffect, useRef, useCallback } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Phone,
   PhoneOff,
@@ -10,6 +10,8 @@ import {
   X,
   Clock3,
   LayoutDashboard,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -29,7 +31,10 @@ import {
   useTeamsPhoneNumberAssignmentsList,
   useTelephonyAssignmentExtensionList,
   useUserNames,
+  usePhoneNumberStats,
+  useLoadingProgress,
 } from '@/data/hooks';
+import { isPhoneAssigned } from '@/data/models';
 import type {
   TeamsPhoneNumberAssignments,
   TeamsApprovedLocations,
@@ -38,12 +43,12 @@ import type {
 import {
   matchesLocationFilter,
   locationFilterLabel,
+  normalizeCountryCode,
 } from '@/lib/location-filter';
 
 import { Skeleton } from '@/components/ui/skeleton';
 import { useUser } from '@/hooks/use-user';
-import { maskPhone } from '@/lib/mask';
-import { cn } from '@/lib/utils';
+import { cn, formatCount, formatDateTime, USER_TIME_ZONE, userDateKey } from '@/lib/utils';
 import {
   Table,
   TableBody,
@@ -69,6 +74,21 @@ const itemVariants = {
   show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.25, 0.46, 0.45, 0.94] } },
 } as const;
 
+interface KPIDetailRow {
+  id: string;
+  name: string;
+  value?: string;
+}
+
+/** Rows shown in a KPI popover, plus the full count behind them. */
+interface KPIDetails {
+  rows: KPIDetailRow[];
+  total: number;
+}
+
+/** The popover lists at most this many rows, then "+N more". */
+const KPI_DETAIL_ROWS = 20;
+
 interface KPICardProps {
   title: string;
   value: string | number;
@@ -82,36 +102,27 @@ interface KPICardProps {
   accentClassName?: string;
   trend?: 'up' | 'down' | 'neutral';
   loading?: boolean;
-  filteredData?: Array<{ id: string; name: string; value?: string }>;
+  /** Called when the popover opens, so the rows are never built up front. */
+  getDetails?: () => KPIDetails;
   progress?: number;
 }
 
-function normalizeCountryCode(code?: string | null): string | null {
-  return code?.trim().toUpperCase() ?? null;
-}
-
+/** The dashboard's activity feed omits the year; everything else matches the app default. */
 function formatActivityDate(iso?: string): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('en', {
+  return formatDateTime(iso, {
     month: 'short',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-  }).format(date);
+  });
 }
 
-const ASSIGNED_STATUSES = new Set(['assigned', 'userassigned', 'active']);
-const UNASSIGNED_STATUSES = new Set(['', 'available', 'unassigned', 'free', 'none']);
-function isPhoneAssigned(p: TeamsPhoneNumberAssignments): boolean {
-  const status = (p.assignmentstatus ?? '').trim().toLowerCase();
-  if (UNASSIGNED_STATUSES.has(status)) return false;
-  if (ASSIGNED_STATUSES.has(status)) return true;
-  return p.assigneduser != null;
-}
+/** Stable identity for the unfiltered case, so dependent memos do not churn. */
+const NO_PHONE_NUMBER_FILTER: Set<string> = new Set();
 
-function KPICard({ title, value, subtitle, icon: Icon, iconClassName, iconWrapClassName, accentClassName, loading, filteredData }: KPICardProps) {
+function KPICard({ title, value, subtitle, icon: Icon, iconClassName, iconWrapClassName, accentClassName, loading, getDetails }: KPICardProps) {
+  const [details, setDetails] = useState<KPIDetails | null>(null);
+
   if (loading) {
     return (
       <motion.div variants={itemVariants} className="h-full">
@@ -131,7 +142,7 @@ function KPICard({ title, value, subtitle, icon: Icon, iconClassName, iconWrapCl
   }
   return (
     <motion.div variants={itemVariants} className="h-full">
-      <Popover>
+      <Popover onOpenChange={(open: boolean) => setDetails(open && getDetails ? getDetails() : null)}>
         <PopoverTrigger asChild>
           <div className="brand-kpi group relative flex h-full flex-col gap-3 overflow-hidden rounded-xl p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-lg cursor-default">
             <div className={cn('pointer-events-none absolute inset-y-0 left-0 w-[3px] opacity-80', accentClassName ?? 'bg-primary')} />
@@ -147,28 +158,28 @@ function KPICard({ title, value, subtitle, icon: Icon, iconClassName, iconWrapCl
             </div>
 
             <div className="min-w-0">
-              <p className="text-2xl font-bold leading-none tracking-tight tabular-nums">{value}</p>
+              <p className="text-2xl font-bold leading-none tracking-tight tabular-nums">{typeof value === 'number' ? formatCount(value) : value}</p>
               <p className="mt-1.5 truncate text-xs font-medium text-muted-foreground">{title}</p>
             </div>
           </div>
         </PopoverTrigger>
-        {filteredData && filteredData.length > 0 && (
+        {details && details.rows.length > 0 && (
           <PopoverContent className="w-80 max-h-72 overflow-auto p-0" align="start">
             <div className="p-3 border-b bg-muted/50">
               <p className="font-medium text-sm">{title}</p>
-              <p className="text-xs text-muted-foreground">{filteredData.length} items</p>
+              <p className="text-xs text-muted-foreground">{formatCount(details.total)} items</p>
             </div>
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="text-xs">Name</TableHead>
-                  {filteredData[0]?.value !== undefined && (
+                  {details.rows[0]?.value !== undefined && (
                     <TableHead className="text-xs">Value</TableHead>
                   )}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredData.slice(0, 20).map((item: { id: string; name: string; value?: string }) => (
+                {details.rows.map((item: KPIDetailRow) => (
                   <TableRow key={item.id}>
                     <TableCell className="text-xs py-2">{item.name}</TableCell>
                     {item.value !== undefined && (
@@ -176,10 +187,10 @@ function KPICard({ title, value, subtitle, icon: Icon, iconClassName, iconWrapCl
                     )}
                   </TableRow>
                 ))}
-                {filteredData.length > 20 && (
+                {details.total > details.rows.length && (
                   <TableRow>
                     <TableCell colSpan={2} className="text-xs text-muted-foreground text-center py-2">
-                      +{filteredData.length - 20} more
+                      +{details.total - details.rows.length} more
                     </TableCell>
                   </TableRow>
                 )}
@@ -194,13 +205,53 @@ function KPICard({ title, value, subtitle, icon: Icon, iconClassName, iconWrapCl
 
 export default function Dashboard() {
   const [selectedLocation, setSelectedLocation] = useState<string>('all');
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const { data: currentUser } = useUser();
-  const { data: phoneNumbers, isLoading: phonesLoading } = useTeamsPhoneNumberAssignmentsList();
-  const { data: locations, isLoading: locationsLoading } = useTeamsApprovedLocationsList();
-  const { data: assignments, isLoading: assignmentsLoading } = useTelephonyAssignmentExtensionList();
+  
+  // Loading progress for real-time feedback on large dataset fetching
+  const loadingProgress = useLoadingProgress();
+  
+  // Each data source loads independently - no blocking
+  const {
+    data: allPhoneNumbers,
+    isLoading: phonesLoading,
+    isFetching: phonesFetching,
+    refetch: refetchPhones,
+  } = useTeamsPhoneNumberAssignmentsList();
+  // A base number that has extensions is only a parent; its extensions are the numbers that count.
+  const phoneNumbers = useMemo(() => allPhoneNumbers?.filter((phone) => !phone.hasExtensions), [allPhoneNumbers]);
+  const {
+    data: locations,
+    isLoading: locationsLoading,
+    isFetching: locationsFetching,
+    refetch: refetchLocations,
+  } = useTeamsApprovedLocationsList();
+  const {
+    data: assignments,
+    isLoading: assignmentsLoading,
+    isFetching: assignmentsFetching,
+    refetch: refetchAssignments,
+  } = useTelephonyAssignmentExtensionList();
+  
+  // Pre-computed phone stats for faster dashboard rendering
+  const { data: precomputedStats, isLoading: statsLoading } = usePhoneNumberStats();
 
+  // Individual loading states for each widget section
+  const kpiLoading = phonesLoading || statsLoading;
+  const chartLoading = phonesLoading || locationsLoading;
+  const activityLoading = assignmentsLoading;
+  
+  // Combined fetching state for refresh indicator
+  const isAnyFetching = phonesFetching || locationsFetching || assignmentsFetching;
 
-  const isLoading = phonesLoading || locationsLoading || assignmentsLoading;
+  const handleRefreshAllData = async () => {
+    setIsRefreshing(true);
+    try {
+      await Promise.all([refetchPhones(), refetchLocations(), refetchAssignments()]);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const isFilteredByLocation = selectedLocation !== 'all';
 
@@ -222,81 +273,157 @@ export default function Dashboard() {
     return 'Good evening';
   }, []);
 
-  const filteredPhoneNumbers = useMemo(() => {
-    if (!phoneNumbers) return [];
-    if (selectedLocation === 'all') return phoneNumbers;
-    return phoneNumbers.filter((p: TeamsPhoneNumberAssignments) =>
-      matchesLocationFilter(p, selectedLocation)
-    );
-  }, [phoneNumbers, selectedLocation]);
+  // Optimized phone stats computation using pre-computed base stats
+  // Only iterates over phone numbers when filtering is applied
+  const phoneStats = useMemo(() => {
+    // Use pre-computed stats for "all" values (no iteration needed)
+    const totalAll = precomputedStats?.totalCount ?? 0;
+    const allAssigned = precomputedStats?.assignedCount ?? 0;
+    const allUnassigned = precomputedStats?.unassignedCount ?? 0;
+    const allCountriesCount = precomputedStats?.countriesCount ?? 0;
+    const allLocationsCount = precomputedStats?.locationsCount ?? 0;
+
+    // Fast path: when no filter is applied, use pre-computed stats directly
+    if (selectedLocation === 'all') {
+      return {
+        filteredPhones: phoneNumbers || [],
+        assignedCount: allAssigned,
+        unassignedCount: allUnassigned,
+        // Only used to narrow the activity feed, which is unfiltered here.
+        filteredPhoneNumbers: NO_PHONE_NUMBER_FILTER,
+        totalAll,
+        totalFiltered: totalAll,
+        allAssigned,
+        allUnassigned,
+        filteredCountriesCount: allCountriesCount,
+        filteredLocations: allLocationsCount,
+        allCountries: allCountriesCount,
+        allLocations: allLocationsCount,
+        assignedPct: totalAll > 0 ? (allAssigned / totalAll) * 100 : 0,
+        unassignedPct: totalAll > 0 ? (allUnassigned / totalAll) * 100 : 0,
+        countriesPct: 100,
+        locationsPct: 100,
+      };
+    }
+
+    // Filtered path: only compute filtered stats (still need to iterate, but no need to re-compute "all" stats)
+    const filteredCountries = new Set<string>();
+    const filteredLocations = new Set<string>();
+    const filteredPhones: TeamsPhoneNumberAssignments[] = [];
+    const filteredPhoneNumbers = new Set<string>();
+    let assignedCount = 0;
+    let unassignedCount = 0;
+
+    for (const p of phoneNumbers || []) {
+      if (!matchesLocationFilter(p, selectedLocation)) continue;
+      
+      filteredPhones.push(p);
+      const code = normalizeCountryCode(p.isocountrycode);
+      const locationKey = p.locationname || code || 'Unknown';
+      
+      if (code) filteredCountries.add(code);
+      filteredLocations.add(locationKey);
+      filteredPhoneNumbers.add(p.telephonenumber);
+      
+      if (isPhoneAssigned(p)) {
+        assignedCount++;
+      } else {
+        unassignedCount++;
+      }
+    }
+
+    const totalFiltered = filteredPhones.length;
+
+    return {
+      filteredPhones,
+      assignedCount,
+      unassignedCount,
+      filteredPhoneNumbers,
+      totalAll,
+      totalFiltered,
+      allAssigned,
+      allUnassigned,
+      filteredCountriesCount: filteredCountries.size,
+      filteredLocations: filteredLocations.size,
+      allCountries: allCountriesCount,
+      allLocations: allLocationsCount,
+      assignedPct: totalFiltered > 0 ? (assignedCount / totalFiltered) * 100 : 0,
+      unassignedPct: totalFiltered > 0 ? (unassignedCount / totalFiltered) * 100 : 0,
+      countriesPct: allCountriesCount > 0 ? (filteredCountries.size / allCountriesCount) * 100 : 0,
+      locationsPct: allLocationsCount > 0 ? (filteredLocations.size / allLocationsCount) * 100 : 0,
+    };
+  }, [phoneNumbers, selectedLocation, precomputedStats]);
+
+  // Destructure for easier access
+  const {
+    filteredPhones: filteredPhoneNumbers,
+    assignedCount: assignedNumbersCount,
+    unassignedCount: unassignedNumbersCount,
+    filteredPhoneNumbers: filteredPhoneNumbersSet,
+    totalAll: totalNumbersAll,
+    totalFiltered: totalNumbers,
+    allAssigned: assignedNumbersAllCount,
+    allUnassigned: unassignedNumbersAllCount,
+    filteredCountriesCount: uniqueCountriesCount,
+    filteredLocations: totalLocations,
+    allCountries: uniqueCountriesAllCount,
+    allLocations: totalLocationsAll,
+    assignedPct,
+    unassignedPct,
+    countriesPct,
+    locationsPct,
+  } = phoneStats;
+
+  // Built only when the Unassigned KPI popover is opened, and only the rows it
+  // can actually show.
+  const getUnassignedDetails = useCallback((): KPIDetails => {
+    const rows: KPIDetailRow[] = [];
+    for (const p of phoneNumbers ?? []) {
+      if (selectedLocation !== 'all' && !matchesLocationFilter(p, selectedLocation)) continue;
+      if (isPhoneAssigned(p)) continue;
+      rows.push({ id: p.id, name: p.telephonenumber, value: p.isocountrycode || '-' });
+      if (rows.length === KPI_DETAIL_ROWS) break;
+    }
+    return { rows, total: unassignedNumbersCount };
+  }, [phoneNumbers, selectedLocation, unassignedNumbersCount]);
 
   const filteredAssignments = useMemo(() => {
     if (!assignments) return [];
     if (selectedLocation === 'all') return assignments;
-    const phoneNumbersInLocation = new Set(
-      filteredPhoneNumbers.map((p: TeamsPhoneNumberAssignments) => p.telephonenumber)
+    return assignments.filter((a: TelephonyAssignmentExtension) =>
+      a.phonenumberassignment?.telephonenumber && filteredPhoneNumbersSet.has(a.phonenumberassignment.telephonenumber)
     );
-    return assignments.filter((a: TelephonyAssignmentExtension) => 
-      a.phonenumberassignment?.telephonenumber && phoneNumbersInLocation.has(a.phonenumberassignment.telephonenumber)
-    );
-  }, [assignments, filteredPhoneNumbers, selectedLocation]);
-
-  const uniqueCountries = useMemo(() => {
-    return new Set(
-      filteredPhoneNumbers
-        .map((p: TeamsPhoneNumberAssignments) => normalizeCountryCode(p.isocountrycode))
-        .filter((code): code is string => Boolean(code))
-    );
-  }, [filteredPhoneNumbers]);
-
-  const totalLocations = useMemo(() => {
-    return new Set(
-      filteredPhoneNumbers
-        .map((p: TeamsPhoneNumberAssignments) => p.locationname || normalizeCountryCode(p.isocountrycode) || 'Unknown')
-    ).size;
-  }, [filteredPhoneNumbers]);
-
-  const uniqueCountriesAllCount = useMemo(() => {
-    if (!phoneNumbers) return 0;
-    return new Set(
-      phoneNumbers
-        .map((p: TeamsPhoneNumberAssignments) => normalizeCountryCode(p.isocountrycode))
-        .filter((code): code is string => Boolean(code))
-    ).size;
-  }, [phoneNumbers]);
-
-  const totalLocationsAll = useMemo(() => {
-    if (!phoneNumbers) return 0;
-    return new Set(
-      phoneNumbers
-        .map((p: TeamsPhoneNumberAssignments) => p.locationname || normalizeCountryCode(p.isocountrycode) || 'Unknown')
-    ).size;
-  }, [phoneNumbers]);
-
-  const assignedNumbers = filteredPhoneNumbers.filter(isPhoneAssigned) || [];
-  const unassignedNumbers = filteredPhoneNumbers.filter((p: TeamsPhoneNumberAssignments) => !isPhoneAssigned(p)) || [];
-  const totalNumbers = filteredPhoneNumbers.length || 0;
-  const totalNumbersAll = phoneNumbers?.length || 0;
-  const assignedNumbersAll = (phoneNumbers || []).filter(isPhoneAssigned);
-  const unassignedNumbersAll = (phoneNumbers || []).filter((p: TeamsPhoneNumberAssignments) => !isPhoneAssigned(p));
-
-  const assignedPct = totalNumbers > 0 ? (assignedNumbers.length / totalNumbers) * 100 : 0;
-  const unassignedPct = totalNumbers > 0 ? (unassignedNumbers.length / totalNumbers) * 100 : 0;
-  const countriesPct = uniqueCountriesAllCount > 0 ? (uniqueCountries.size / uniqueCountriesAllCount) * 100 : 0;
-  const locationsPct = totalLocationsAll > 0 ? (totalLocations / totalLocationsAll) * 100 : 0;
+  }, [assignments, filteredPhoneNumbersSet, selectedLocation]);
 
   const compactCount = (n: number) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 
-  const phoneNumbersByLocationData = useMemo(() => {
-    if (!filteredPhoneNumbers.length) return [];
-
-    const countryNameByCode = new Map<string, string>();
+  const countryNameByCode = useMemo(() => {
+    const map = new Map<string, string>();
     locations?.forEach((loc: TeamsApprovedLocations) => {
       const code = normalizeCountryCode(loc.countryabbreviation);
       if (code) {
-        countryNameByCode.set(code, loc.countryname || loc.countryabbreviation);
+        map.set(code, loc.countryname || loc.countryabbreviation);
       }
     });
+    return map;
+  }, [locations]);
+
+  // Optimized: use pre-computed byCountry map when not filtering
+  const phoneNumbersByLocationData = useMemo(() => {
+    // Fast path: use pre-computed stats when no filter
+    if (selectedLocation === 'all' && precomputedStats?.byCountry) {
+      const data = Array.from(precomputedStats.byCountry.entries())
+        .map(([code, value]) => ({
+          name: countryNameByCode.get(code) || code,
+          ...value,
+        }))
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 5);
+      return data;
+    }
+
+    // Filtered path: compute from filtered phones
+    if (!filteredPhoneNumbers.length) return [];
 
     const grouped = new Map<string, { assigned: number; unassigned: number; total: number }>();
     filteredPhoneNumbers.forEach((p: TeamsPhoneNumberAssignments) => {
@@ -319,7 +446,7 @@ export default function Dashboard() {
       .sort((a, b) => b.total - a.total);
 
     return isFilteredByLocation ? data : data.slice(0, 5);
-  }, [filteredPhoneNumbers, locations, isFilteredByLocation]);
+  }, [filteredPhoneNumbers, countryNameByCode, isFilteredByLocation, selectedLocation, precomputedStats]);
 
   const barChartConfig = {
     assigned: { label: 'Assigned', color: 'var(--chart-1)' },
@@ -328,14 +455,16 @@ export default function Dashboard() {
 
   const assignmentTrendData = useMemo(() => {
     const dayMap = new Map<string, { label: string; changes: number }>();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    // Build the 7-day axis in the user's own time zone. Anchor at local noon so
+    // day arithmetic is unaffected by daylight-saving midnight shifts.
+    const base = new Date();
+    base.setHours(12, 0, 0, 0);
 
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const key = d.toISOString().slice(0, 10);
-      const label = new Intl.DateTimeFormat('en', { weekday: 'short' }).format(d);
+      const d = new Date(base);
+      d.setDate(base.getDate() - i);
+      const key = userDateKey(d);
+      const label = new Intl.DateTimeFormat('en', { weekday: 'short', timeZone: USER_TIME_ZONE }).format(d);
       dayMap.set(key, { label, changes: 0 });
     }
 
@@ -343,8 +472,7 @@ export default function Dashboard() {
       if (!a.assigneddatetime) return;
       const date = new Date(a.assigneddatetime);
       if (Number.isNaN(date.getTime())) return;
-      date.setHours(0, 0, 0, 0);
-      const key = date.toISOString().slice(0, 10);
+      const key = userDateKey(date);
       const bucket = dayMap.get(key);
       if (bucket) {
         bucket.changes += 1;
@@ -411,13 +539,43 @@ export default function Dashboard() {
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
+      timeZone: USER_TIME_ZONE,
     }).format(date);
   }, [recentActivity]);
 
+  // The dashboard summarises the whole estate, so partial widgets are
+  // misleading. Hold the page behind one loader until every source has landed.
+  if (kpiLoading || chartLoading || activityLoading) {
+    return (
+      <div className="p-4 sm:p-6 lg:p-8 min-h-[calc(100vh-4rem)] flex flex-col items-center justify-center gap-4 brand-shell">
+        <Loader2 className="h-10 w-10 animate-spin text-primary" />
+        <p className="text-sm font-medium text-muted-foreground">Loading telephony data...</p>
+      </div>
+    );
+  }
+
   return (
-    <div className="p-4 sm:p-6 lg:p-8 min-h-[calc(100vh-4rem)] flex flex-col overflow-auto brand-shell">
-      {/* Header */}
-      <PageHero
+    <>
+      <div className="p-4 sm:p-6 lg:p-8 min-h-[calc(100vh-4rem)] flex flex-col overflow-auto brand-shell">
+        {/* Processing indicator for refreshes or background fetching */}
+        <AnimatePresence>
+          {(isRefreshing || isAnyFetching) && (
+            <motion.div
+              initial={{ opacity: 0, y: -20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="fixed top-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-primary-foreground shadow-lg"
+            >
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span className="text-sm font-medium">
+                {loadingProgress.message || (isRefreshing ? 'Refreshing data...' : 'Loading data...')}
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Header */}
+        <PageHero
         icon={LayoutDashboard}
         title={`${dayPeriodGreeting}, ${firstName}`}
         subtitle={`Monitoring telephony operations for ${selectedLocationLabel}`}
@@ -428,6 +586,7 @@ export default function Dashboard() {
               <Clock3 className="h-3.5 w-3.5 text-primary" />
               Updated {summarySnapshotTime}
             </div>
+
             <LocationFilter
               value={selectedLocation}
               onValueChange={setSelectedLocation}
@@ -436,6 +595,17 @@ export default function Dashboard() {
               className="w-[170px]"
               align="end"
             />
+
+            <button
+              type="button"
+              onClick={handleRefreshAllData}
+              disabled={isRefreshing || isAnyFetching}
+              title="Refresh all data"
+              aria-label="Refresh all data"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-card hover:bg-muted disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <RefreshCw className={`h-4 w-4 ${(isRefreshing || isAnyFetching) ? 'animate-spin' : ''}`} />
+            </button>
           </>
         }
       />
@@ -463,6 +633,8 @@ export default function Dashboard() {
         </div>
       )}
 
+
+
       {/* Compact KPI Row */}
       <motion.div
         variants={containerVariants}
@@ -473,52 +645,48 @@ export default function Dashboard() {
         <KPICard
           title="Total Numbers"
           value={totalNumbers}
-          subtitle={isFilteredByLocation ? `of ${totalNumbersAll}` : 'Inventory'}
+          subtitle={isFilteredByLocation ? `of ${formatCount(totalNumbersAll)}` : 'Inventory'}
           icon={Phone}
           iconClassName="text-chart-3"
           iconWrapClassName="bg-chart-3/10"
           accentClassName="bg-chart-3"
-          loading={isLoading}
+          loading={kpiLoading}
           progress={isFilteredByLocation && totalNumbersAll > 0 ? (totalNumbers / totalNumbersAll) * 100 : 100}
         />
         <KPICard
           title="Assigned"
-          value={assignedNumbers.length}
+          value={assignedNumbersCount}
           subtitle={isFilteredByLocation
-            ? `of ${assignedNumbersAll.length}`
-            : `${totalNumbers > 0 ? ((assignedNumbers.length / totalNumbers) * 100).toFixed(2) : '0.00'}%`}
+            ? `of ${formatCount(assignedNumbersAllCount)}`
+            : `${totalNumbers > 0 ? ((assignedNumbersCount / totalNumbers) * 100).toFixed(2) : '0.00'}%`}
           icon={User}
           iconClassName="text-chart-1"
           iconWrapClassName="bg-chart-1/10"
           accentClassName="bg-chart-1"
-          loading={isLoading}
+          loading={kpiLoading}
           progress={assignedPct}
         />
         <KPICard
           title="Unassigned"
-          value={unassignedNumbers.length}
-          subtitle={isFilteredByLocation ? `of ${unassignedNumbersAll.length}` : 'Available'}
+          value={unassignedNumbersCount}
+          subtitle={isFilteredByLocation ? `of ${formatCount(unassignedNumbersAllCount)}` : 'Available'}
           icon={PhoneOff}
           iconClassName="text-chart-4"
           iconWrapClassName="bg-chart-4/10"
           accentClassName="bg-chart-4"
-          loading={isLoading}
+          loading={kpiLoading}
           progress={unassignedPct}
-          filteredData={unassignedNumbers.map((p: TeamsPhoneNumberAssignments) => ({
-            id: p.id,
-            name: p.telephonenumber,
-            value: p.isocountrycode || '-',
-          }))}
+          getDetails={getUnassignedDetails}
         />
         <KPICard
           title="Countries"
-          value={uniqueCountries.size}
+          value={uniqueCountriesCount}
           subtitle={isFilteredByLocation ? `of ${uniqueCountriesAllCount}` : 'Coverage'}
           icon={Globe}
           iconClassName="text-chart-5"
           iconWrapClassName="bg-chart-5/10"
           accentClassName="bg-chart-5"
-          loading={isLoading}
+          loading={kpiLoading}
           progress={countriesPct}
         />
         <KPICard
@@ -529,7 +697,7 @@ export default function Dashboard() {
           iconClassName="text-chart-2"
           iconWrapClassName="bg-chart-2/10"
           accentClassName="bg-chart-2"
-          loading={isLoading}
+          loading={kpiLoading}
           progress={locationsPct}
         />
       </motion.div>
@@ -563,13 +731,7 @@ export default function Dashboard() {
                 </div>
               </CardHeader>
               <CardContent className="pb-4 px-5">
-                {isLoading ? (
-                  <div className="space-y-3 h-[260px] flex flex-col justify-center">
-                    {[1, 2, 3, 4, 5].map((i: number) => (
-                      <Skeleton key={i} className="h-8 w-full" />
-                    ))}
-                  </div>
-                ) : phoneNumbersByLocationData.length === 0 ? (
+                {phoneNumbersByLocationData.length === 0 ? (
                   <div className="h-[260px] flex items-center justify-center">
                     <p className="text-sm text-muted-foreground">
                       No location data for {selectedLocationLabel}. Clear filters to see all locations.
@@ -633,14 +795,7 @@ export default function Dashboard() {
                 </div>
               </CardHeader>
               <CardContent className="pb-4 px-5">
-                {isLoading ? (
-                  <div className="space-y-3 h-[200px] flex flex-col justify-center">
-                    {[1, 2, 3].map((i: number) => (
-                      <Skeleton key={i} className="h-8 w-full" />
-                    ))}
-                  </div>
-                ) : (
-                  <ChartContainer config={trendChartConfig} className="h-[200px] w-full">
+                <ChartContainer config={trendChartConfig} className="h-[200px] w-full">
                     <LineChart data={assignmentTrendData} margin={{ left: 8, right: 12, top: 10, bottom: 4 }}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} />
                       <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} />
@@ -656,7 +811,6 @@ export default function Dashboard() {
                       />
                     </LineChart>
                   </ChartContainer>
-                )}
               </CardContent>
             </Card>
           </motion.div>
@@ -674,20 +828,7 @@ export default function Dashboard() {
               </div>
             </CardHeader>
             <CardContent ref={recentListRef} className="pb-4 px-5 flex-1 min-h-0 overflow-hidden">
-              {isLoading ? (
-                <div className="space-y-4">
-                  {[1, 2, 3, 4, 5, 6, 7, 8].map((i: number) => (
-                    <div key={i} className="flex items-center gap-3 py-2">
-                      <Skeleton className="h-10 w-10 rounded-full flex-shrink-0" />
-                      <div className="flex-1 space-y-1.5">
-                        <Skeleton className="h-3.5 w-36" />
-                        <Skeleton className="h-3 w-28" />
-                      </div>
-                      <Skeleton className="h-5 w-16" />
-                    </div>
-                  ))}
-                </div>
-              ) : recentActivity.length === 0 ? (
+              {recentActivity.length === 0 ? (
                 <div className="h-full flex items-center justify-center">
                   <p className="text-sm text-muted-foreground">
                     No recent activity for {selectedLocationLabel}.
@@ -707,7 +848,7 @@ export default function Dashboard() {
                             || 'Unknown User'}
                         </p>
                         <p className="text-xs text-muted-foreground truncate">
-                          {maskPhone(activity.phonenumberassignment?.telephonenumber) || 'No number assigned'}
+                          {activity.phonenumberassignment?.telephonenumber || 'No number assigned'}
                         </p>
                       </div>
                       <div className="flex flex-col items-end gap-1 shrink-0">
@@ -726,6 +867,7 @@ export default function Dashboard() {
           </Card>
         </motion.div>
       </motion.div>
-    </div>
+      </div>
+    </>
   );
 }

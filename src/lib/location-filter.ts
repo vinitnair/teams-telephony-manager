@@ -9,8 +9,13 @@
  *   - 'office:<CODE>::<OFFICE>'  -> filter by a specific office within a country
  */
 
+import { isSearchable } from './utils';
+
 const OFFICE_PREFIX = 'office:';
 const OFFICE_SEP = '::';
+
+/** An ISO country code is exactly two letters, e.g. 'AU'. */
+const COUNTRY_CODE_LENGTH = 2;
 
 export function normalizeCountryCode(code?: string | null): string {
   return code?.trim().toUpperCase() ?? '';
@@ -74,6 +79,50 @@ export interface LocationFilterGroup {
   countryName: string;
   /** Distinct office locations within the country, sorted alphabetically. */
   offices: string[];
+}
+
+/**
+ * Normalise a typed term into the query the picker should act on, or '' when it
+ * is too short. A two-letter term is kept so ISO country codes stay searchable
+ * even though they never reach the normal minimum length.
+ */
+export function locationSearchTerm(rawTerm: string): string {
+  const term = rawTerm.trim().toLowerCase();
+  if (!term) return '';
+  if (term.length === COUNTRY_CODE_LENGTH || isSearchable(term)) return term;
+  return '';
+}
+
+export interface LocationGroupMatch {
+  countryHit: boolean;
+  offices: string[];
+}
+
+/**
+ * Apply the picker's search rules to one country group. `query` must already
+ * come from `locationSearchTerm`. A two-letter query matches the ISO code
+ * exactly, so 'AU' selects Australia rather than every name containing 'au'.
+ */
+export function matchLocationGroup(
+  group: LocationFilterGroup,
+  query: string
+): LocationGroupMatch {
+  if (!query) return { countryHit: true, offices: group.offices };
+
+  if (query.length === COUNTRY_CODE_LENGTH) {
+    const countryHit = group.countryCode.toLowerCase() === query;
+    return { countryHit, offices: countryHit ? group.offices : [] };
+  }
+
+  const countryHit =
+    group.countryName.toLowerCase().includes(query) ||
+    group.countryCode.toLowerCase().includes(query);
+  return {
+    countryHit,
+    offices: countryHit
+      ? group.offices
+      : group.offices.filter((office) => office.toLowerCase().includes(query)),
+  };
 }
 
 /**

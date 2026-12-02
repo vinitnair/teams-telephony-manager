@@ -1,12 +1,29 @@
-# 04 · Release Notes: v2.0.0
+# 04 · Release Notes: v2.0.1
 
 **Product:** Teams Telephony Management (Power Apps code app)
-**Release:** 2.0.0
+**Release:** 2.0.1
 **Audience:** All stakeholders
 
 ---
 
-## Highlights
+## Highlights (2.0.1 and the 2.0 line)
+
+This release adds **Direct Routing extension numbers**, **number ranges added from the app**, **approval-controlled number
+removal**, and tidier notifications. Upgrading needs both the **solution import** and the **Azure Automation runbooks**
+([runbooks/](../../runbooks/README.md)) to be updated: the flows call the runbooks.
+
+| Area | Change |
+| --- | --- |
+| **Extension numbers** | Extensions (`+base;ext=NNN`) are rows under their base number, can be added from the app, assigned, unassigned and removed. A base number that has extensions is only a parent. See [EXTENSION-NUMBERS.md](../EXTENSION-NUMBERS.md). |
+| **Add Numbers** | Add one or many ranges from the app with a preview, new-site confirmation and server-side re-check. New flow `ProcessRangeImport`, runbook `TTM-UploadPhoneNumbers`. |
+| **Offboarding with approval** | Remove numbers, ranges or extensions; an approver confirms in Power Automate Approvals and Teams confirms each release. New flow `ProcessInventoryOffboarding`, runbook `TTM-ReleasePhoneNumbers`. |
+| **Licence failure stops the assignment** | If the Teams Phone licence cannot be assigned, the number and policies are not assigned and the failure email lists each step. |
+| **User search** | Users who already hold a number are not offered in New/Edit Assignment. |
+| **Search and filters** | Phone numbers match in any format, several words match in any order, `assigned` no longer matches `Unassigned`. |
+| **Emails** | Name and email instead of object ids; offboarding emails list the numbers; user emails are informational with the requester in Cc; every email ends with the same footer and sign-off. See [INVENTORY-AND-OFFBOARDING.md](../INVENTORY-AND-OFFBOARDING.md). |
+| **History** | Records are labelled **Assignment** or **Unassignment**. |
+
+## Earlier in 2.0
 
 Version 2.0 focuses on a smoother location-filtering experience, broader
 filtering coverage, performance/efficiency improvements in how data is read from
@@ -20,7 +37,7 @@ Dataverse, and visual consistency across the app.
 | **Office-level filtering** | Location filters now offer **office locations** to select alongside the existing country options, on every screen that filters by location. |
 | **Data efficiency / delegability** | Data reads across filters, sorting, and pagination now request only the columns the app needs (validated column projections) when paging through Dataverse, reducing payload size while preserving all displayed values. |
 | **Visual consistency** | Screen-title icons now match the left-navigation icons for each area (Dashboard, Phone Number Management, Assignment History). |
-| **Version** | Application version updated to **2.0.0**. |
+| **Version** | Application version **2.0.1**. |
 
 ## Functional summary (carried forward)
 

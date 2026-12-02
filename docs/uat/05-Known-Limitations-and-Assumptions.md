@@ -1,6 +1,6 @@
 # 05 · Known Limitations & Assumptions
 
-**Product:** Teams Telephony Management v2.0.0
+**Product:** Teams Telephony Management v2.0.1
 
 This document records the deliberate boundaries of the solution and the
 assumptions it relies on, so the customer can plan UAT and operations

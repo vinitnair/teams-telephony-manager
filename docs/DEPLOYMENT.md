@@ -43,8 +43,7 @@ same Dataverse database.
   - **Microsoft Dataverse**: all flows and the code app.
   - **Office 365 Users**: the code app reads the signed-in user's profile and
     searches the Entra directory.
-  - **SharePoint**: inventory file ingestion (`ImportInventoryFile`,
-    `BulkNumberUpload`).
+  - **SharePoint**: inventory file ingestion (`ImportInventoryFile`).
   - **Office 365 Outlook**: admin error-notification emails (`ImportInventoryFile`).
   - **Azure Automation**: runbook invocation for the Teams PowerShell side of
     assignment processing (`ProcessInitiatedAssignment`, import flows).
@@ -150,10 +149,11 @@ pwsh ./scripts/share-app.ps1 -AppId "<app-id>" -EnvId "<environment-id>" -Princi
 
 ### 3.7 Deploy the Azure Automation runbooks
 
-Import the eight **PowerShell 7.2** runbooks under [`runbooks/`](../runbooks/README.md)
-(`TTM-PSTNAssignment`, `TTM-PSTNUnassignment`, `Add-NewPhoneNumbers`, and the five
+Import the eleven **PowerShell 7.2** runbooks under [`runbooks/`](../runbooks/README.md)
+(`TTM-PSTNAssignment`, `TTM-PSTNUnassignment`, `TTM-ReleasePhoneNumbers`,
+`TTM-UploadPhoneNumbers`, `TTM-UploadExtensionNumbers`, `TTM-CheckAccess` and the five
 `Export-*` runbooks) into the Azure Automation account and publish them, then
-confirm the assignment/unassignment, bulk-upload, and import flows target them.
+confirm the assignment, offboarding, add-numbers and import flows target them.
 See [AZURE-AUTOMATION.md](AZURE-AUTOMATION.md) and
 [`runbooks/README.md`](../runbooks/README.md).
 
@@ -196,7 +196,9 @@ Imported with the solution (Solutions → flows). Re-bind connections after impo
 | `StartImport` | Manual / scheduled | Entry point that kicks off the inventory import pipeline. |
 | `ImportInventoryFile` | Called by `StartImport` | Reads the inventory file from SharePoint, splits records by which policies are present, and bulk-upserts phone numbers into Dataverse (`UpsertMultiple`, chunked at 500). Emails `vn_AdminEmail` on any failure. |
 | `ProcessInitiatedAssignment` | Dataverse row change | On assign, writes the user + the three policy lookups onto the phone record; on unassign, clears them. Invokes the Azure Automation runbook for the Teams side. |
-| `BulkNumberUpload` | SharePoint / manual | Bulk-loads number inventory from an uploaded file. |
+| `ProcessRangeImport` | Dataverse row (add-ranges request) | Re-validates a request from **Add Numbers**, creates missing country/site rows, adds numbers in batches, uploads them to Teams (`TTM-UploadPhoneNumbers`), records the result and emails the requester (admin in Cc). |
+| `ProcessExtensionImport` | Dataverse row (add-extensions request) | Adds extension numbers under their base number (`TTM-UploadExtensionNumbers`); an extension takes its base number's site. |
+| `ProcessInventoryOffboarding` | Dataverse row (removal request) | Works out the exact numbers server-side, refuses assigned numbers and bases that still have extensions, asks the approver, then releases the numbers in Teams (`TTM-ReleasePhoneNumbers`) and deletes the rows. |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how these fit together.
 

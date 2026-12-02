@@ -19,7 +19,7 @@ it as the master index when reviewing, deploying, or handing over the asset.
 | --- | --- |
 | Product | Teams Telephony Management |
 | App display name | **Telephony Manager** |
-| App version | 2.0.0 |
+| App version | 2.0.1 |
 | Delivery type | Power Apps **code app** (React/TypeScript) |
 | Dataverse solution (unique name) | `TeamsTelephonyManagerSolution` |
 | Publisher prefix | `vn` |
@@ -101,7 +101,7 @@ Record-lock columns: `vn_resourceid` (primary, **alternate key** `vn_recordlock_
 | --- | --- | --- |
 | **Microsoft Dataverse** | `default.cds` database references | Code app + all flows |
 | **Office 365 Users** | Connection ref `22222222-2222-2222-2222-222222222222` → `shared_office365users` (data source `office365users`) | Code app (signed-in profile + directory search) |
-| **SharePoint** | Bound at import | `ImportInventoryFile`, `BulkNumberUpload` |
+| **SharePoint** | Bound at import | `ImportInventoryFile` |
 | **Office 365 Outlook** | Bound at import | `ImportInventoryFile` failure emails |
 | **Azure Automation** | Bound at import | `ProcessInitiatedAssignment`, import flows → runbook |
 
@@ -134,7 +134,9 @@ Record-lock columns: `vn_resourceid` (primary, **alternate key** `vn_recordlock_
 | `StartImport` | Manual / scheduled | Entry point that kicks off the inventory import pipeline. |
 | `ImportInventoryFile` | Called by `StartImport` | Reads the SharePoint inventory file, buckets rows by which policies are present, bulk-upserts into `vn_phonenumbers` (`UpsertMultiple`, chunked at 500). Emails `vn_AdminEmail` on failure. |
 | `ProcessInitiatedAssignment` | Dataverse row change | On assign, stamps the user + 3 policy lookups onto the phone record; on unassign, clears them. **Invokes the Azure Automation runbook** for the Teams side. |
-| `BulkNumberUpload` | SharePoint / manual | Bulk-loads number inventory from an uploaded file. |
+| `ProcessRangeImport` | Dataverse row (add-ranges request) | Re-validates a request from **Add Numbers**, creates missing country/site rows, adds numbers in batches, uploads them to Teams (`TTM-UploadPhoneNumbers`), records the result and emails the requester (admin in Cc). |
+| `ProcessExtensionImport` | Dataverse row (add-extensions request) | Adds extension numbers under their base number (`TTM-UploadExtensionNumbers`); an extension takes its base number's site. |
+| `ProcessInventoryOffboarding` | Dataverse row (removal request) | Works out the exact numbers server-side, refuses assigned numbers and bases that still have extensions, asks the approver, then releases the numbers in Teams (`TTM-ReleasePhoneNumbers`) and deletes the rows. |
 
 > Additional helper flows may exist in a given environment (e.g. `queryAudit`,
 > policy-list flows, a "Main Workflow"). The four above are the functional core
@@ -147,7 +149,7 @@ Record-lock columns: `vn_resourceid` (primary, **alternate key** `vn_recordlock_
 | Component | Detail |
 | --- | --- |
 | Automation account | `AA-Teams-Telephony-Manager` in `RG-Teams_Telephony-Manager` (also recorded in `vn_AutomationAccountName` / `vn_AzureResourceGroupName` / `vn_AzureSubscriptionID`). |
-| Runbooks (8, PowerShell 7.2) | `TTM-PSTNAssignment`, `TTM-PSTNUnassignment` (assign/unassign number + policies + licence); `Add-NewPhoneNumbers` (range upload); `Export-PhoneNumberAssignments`, `Export-AppliedPolicies`, `Export-VoiceRoutingPolicies`, `Export-TenantDialPlans`, `Export-TeamsCallingPolicies` (inventory/reference export to SharePoint). |
+| Runbooks (11, PowerShell 7.2) | `TTM-PSTNAssignment`, `TTM-PSTNUnassignment` (assign/unassign number + policies + licence); `TTM-UploadPhoneNumbers`, `TTM-UploadExtensionNumbers` (range and extension upload); `TTM-ReleasePhoneNumbers` (offboarding); `TTM-CheckAccess` (read-only access test); `Export-PhoneNumberAssignments`, `Export-AppliedPolicies`, `Export-VoiceRoutingPolicies`, `Export-TenantDialPlans`, `Export-TeamsCallingPolicies` (inventory/reference export to SharePoint). |
 | Identity | Account **system-assigned managed identity** (`Connect-MicrosoftTeams -Identity`; Graph via `IDENTITY_ENDPOINT` / `Connect-AzAccount -Identity`). |
 | Invoked by | Assignment/unassignment, bulk-upload, and import cloud flows. |
 | Source | Runs in the Azure Automation account; **version-controlled source** in [`runbooks/`](../runbooks/README.md). |
@@ -162,7 +164,7 @@ Full setup: [AZURE-AUTOMATION.md](AZURE-AUTOMATION.md) · contract & logic: [RUN
 | --- | --- |
 | Site | `vn_SharePointSiteURL` |
 | Document library | `vn_SharePointDocumentLibraryName` |
-| Used by | `ImportInventoryFile`, `BulkNumberUpload` to read inventory files. |
+| Used by | `ImportInventoryFile` to read inventory files. |
 
 ---
 

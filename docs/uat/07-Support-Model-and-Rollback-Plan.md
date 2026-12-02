@@ -1,6 +1,6 @@
 # 07 · Support Model & Rollback Plan
 
-**Product:** Teams Telephony Management v2.0.0
+**Product:** Teams Telephony Management v2.0.1
 **Audience:** Test lead, customer operations, delivery team
 
 This document defines how issues are logged and handled **during UAT**, and how

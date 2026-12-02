@@ -113,7 +113,7 @@ The runbook depends on the **MicrosoftTeams** PowerShell module.
 
 ## 6. Create & publish the runbooks
 
-The solution uses eight **PowerShell 7.2** runbooks (see
+The solution uses eleven **PowerShell 7.2** runbooks (see
 [RUNBOOKS.md](RUNBOOKS.md) for the full inventory). For each:
 
 1. Automation account → **Runbooks** → **Create a runbook** → type **PowerShell**
@@ -122,7 +122,7 @@ The solution uses eight **PowerShell 7.2** runbooks (see
    [`runbooks/`](../runbooks/README.md) (e.g.
    [`runbooks/TTM-PSTNAssignment.ps1`](../runbooks/TTM-PSTNAssignment.ps1),
    [`runbooks/TTM-PSTNUnassignment.ps1`](../runbooks/TTM-PSTNUnassignment.ps1),
-   the `Export-*` and `Add-NewPhoneNumbers` runbooks).
+   the `TTM-Upload*`, `TTM-ReleasePhoneNumbers` and `Export-*` runbooks).
 3. **Test pane** → run with sample parameters → confirm it connects to Teams and
    performs the action.
 4. **Publish** the runbook.
@@ -136,8 +136,8 @@ modules), CLI deploy, and re-export commands, see
 ## 7. Wire the flows to the runbooks
 
 The assignment / unassignment flows start `TTM-PSTNAssignment` /
-`TTM-PSTNUnassignment` on each change; the bulk-upload and import flows start
-`Add-NewPhoneNumbers` and the `Export-*` runbooks. Two common patterns:
+`TTM-PSTNUnassignment` on each change; the add-numbers, offboarding and import flows start
+`TTM-UploadPhoneNumbers`, `TTM-UploadExtensionNumbers`, `TTM-ReleasePhoneNumbers` and the `Export-*` runbooks. Two common patterns:
 
 | Pattern | How | When to use |
 | --- | --- | --- |

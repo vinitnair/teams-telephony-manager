@@ -46,7 +46,7 @@ export default function Layout() {
             />
           </div>
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 shadow-md ring-1 ring-white/10">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#c084fc] to-[#7c3aed] shadow-md ring-1 ring-white/10">
               <Headset className="h-5 w-5 text-white" />
             </div>
             <div className="min-w-0">
@@ -143,7 +143,7 @@ export default function Layout() {
       {/* Main Content */}
       <main className="flex-1 ml-56 xl:ml-64">
         <div className="gradient-mesh cap-pattern min-h-screen brand-shell">
-          <div className="mx-auto w-full max-w-[1760px]">
+          <div className="mx-auto w-full max-w-[1760px] 2xl:max-w-[2200px]">
             <Outlet />
           </div>
         </div>

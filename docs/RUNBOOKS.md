@@ -3,7 +3,8 @@
 The telephony **runbooks** run inside the customer's **Azure Automation account**
 and perform the actual Microsoft Teams + SharePoint work behind the app:
 assigning/unassigning numbers, uploading new number ranges, and exporting
-inventory + reference data for import into Dataverse.
+inventory + reference data for import into Dataverse. The current, detailed reference for all eleven runbooks is
+[runbooks/README.md](../runbooks/README.md); where it differs from this page, it is authoritative.
 
 > **Source of truth.** All runbooks below use the **PowerShell 7.2** runtime and
 > the account's **system-assigned managed identity**. The version-controlled
@@ -23,7 +24,10 @@ For account/identity/module setup see [AZURE-AUTOMATION.md](AZURE-AUTOMATION.md)
 | --- | --- | --- | --- |
 | `TTM-PSTNAssignment` | [`runbooks/TTM-PSTNAssignment.ps1`](../runbooks/TTM-PSTNAssignment.ps1) | Assign a Teams Phone licence + Direct Routing number to a user and grant the supplied policies. | Assignment flow |
 | `TTM-PSTNUnassignment` | [`runbooks/TTM-PSTNUnassignment.ps1`](../runbooks/TTM-PSTNUnassignment.ps1) | Remove the user's number, clear the three policies, remove the Teams Phone licence. | Unassignment flow |
-| `Add-NewPhoneNumbers` | [`runbooks/Add-NewPhoneNumbers.ps1`](../runbooks/Add-NewPhoneNumbers.ps1) | Upload a contiguous Direct Routing number range to Teams, tag it, export the range CSV to SharePoint. | Bulk number upload flow |
+| `TTM-UploadPhoneNumbers` | [`runbooks/TTM-UploadPhoneNumbers.ps1`](../runbooks/TTM-UploadPhoneNumbers.ps1) | Upload added ranges to Teams as Direct Routing numbers with their range tag; numbers Teams already has are never changed. | `ProcessRangeImport` flow |
+| `TTM-UploadExtensionNumbers` | [`runbooks/TTM-UploadExtensionNumbers.ps1`](../runbooks/TTM-UploadExtensionNumbers.ps1) | Upload Direct Routing extension numbers (`+base;ext=NNN`). | `ProcessExtensionImport` flow |
+| `TTM-ReleasePhoneNumbers` | [`runbooks/TTM-ReleasePhoneNumbers.ps1`](../runbooks/TTM-ReleasePhoneNumbers.ps1) | Release approved, unassigned numbers (and extensions) from Teams and verify each is gone. | `ProcessInventoryOffboarding` flow |
+| `TTM-CheckAccess` | [`runbooks/TTM-CheckAccess.ps1`](../runbooks/TTM-CheckAccess.ps1) | Read-only test of what the managed identity can do. | Started by hand |
 | `Export-PhoneNumberAssignments` | [`runbooks/Export-PhoneNumberAssignments.ps1`](../runbooks/Export-PhoneNumberAssignments.ps1) | Export the number inventory + assignment state to SharePoint. | Inventory import flow |
 | `Export-AppliedPolicies` | [`runbooks/Export-AppliedPolicies.ps1`](../runbooks/Export-AppliedPolicies.ps1) | Export voice-enabled users and their applied policies to SharePoint. | Inventory import flow |
 | `Export-VoiceRoutingPolicies` | [`runbooks/Export-VoiceRoutingPolicies.ps1`](../runbooks/Export-VoiceRoutingPolicies.ps1) | Export online voice routing policies to SharePoint. | Reference-data import flow |
@@ -103,19 +107,12 @@ both `Connect-AzAccount -Identity` and `Connect-MicrosoftTeams -Identity`.
 
 | Runbook | Extra params | Output CSV |
 | --- | --- | --- |
-| `Add-NewPhoneNumbers` | `StartNumber`, `EndNumber` (E.164, max 10,000) | `NewlyAddedPhoneNumbers.csv` |
 | `Export-PhoneNumberAssignments` | – | `AvailablePhoneNumbers.csv` |
 | `Export-AppliedPolicies` | – | `AppliedPolicies.csv` |
 | `Export-VoiceRoutingPolicies` | – | `VoiceRoutingPolicies.csv` |
 | `Export-TenantDialPlans` | – | `TenantDialPlans.csv` |
 | `Export-TeamsCallingPolicies` | – | `TeamsCallingPolicies.csv` |
 
-`Add-NewPhoneNumbers` uploads the range to the Teams inventory, waits for the
-upload order to complete, enriches geographic info, applies a range tag
-(`#<startSuffix> - #<endSuffix>`) to every number, then exports the in-range
-numbers. CSV columns: `TelephoneNumber, OperatorId, PstnAssignmentStatus,
-ActivationState, City, IsoCountryCode, IsoSubdivision, NumberType,
-AssignedPstnTargetId, Tags`.
 
 The export CSVs are subsequently imported into Dataverse by the solution's
 SharePoint/Dataverse import flows, which populate `vn_phonenumbers`,

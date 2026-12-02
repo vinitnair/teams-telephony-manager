@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback, useDeferredValue, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { motion } from 'motion/react';
 import {
   Search,
@@ -14,6 +15,7 @@ import {
   Filter,
   Globe,
   Building2,
+  RefreshCw,
   UserPlus,
   UserMinus,
 } from 'lucide-react';
@@ -26,12 +28,18 @@ import { LocationFilter } from '@/components/location-filter';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatusBadge } from '@/components/status-badge';
 import { PageHero } from '@/components/page-hero';
+import InventoryOperationsHistory from '@/components/inventory-operations-history';
 import { usePersistentState } from '@/hooks/use-persistent-state';
+import { formatDateTime, isSearchable, SEARCH_MIN_CHARS } from '@/lib/utils';
+import { matchesSearch, numberDigits, parseSearch } from '@/lib/search';
+import { isExtensionNumber } from '@/lib/extension';
 import {
   useTelephonyAssignmentExtensionList,
   useTeamsApprovedLocationsList,
-  useTeamsPhoneNumberAssignmentsList,
+  useTelephonyLocationsList,
+  useCachedPhoneNumberList,
   useUserProfiles,
+  type ResolvedUserProfile,
 } from '@/data/hooks';
 import type {
   TelephonyAssignmentExtension,
@@ -41,8 +49,8 @@ import type {
 import {
   matchesLocationFilter,
   locationFilterLabel,
+  normalizeCountryCode,
 } from '@/lib/location-filter';
-import { maskPhone, maskActor } from '@/lib/mask';
 
 type SortField = 'date' | 'assignedTo' | 'status' | 'country';
 type SortOrder = 'asc' | 'desc';
@@ -60,25 +68,15 @@ const SORT_OPTIONS: { value: string; label: string }[] = [
   { value: 'country:asc', label: 'Country' },
 ];
 
-function normalizeCountryCode(code?: string | null): string {
-  return code?.trim().toUpperCase() ?? '';
-}
-
-function formatDateTime(iso?: string | null): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return new Intl.DateTimeFormat(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(d);
-}
 
 export default function HistoryPage() {
+  const [showInventoryHistory, setShowInventoryHistory] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  // Keeps typing responsive: the re-filter and re-sort run at a lower priority.
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  // Nothing matches until the term is long enough, so one keystroke never scans
+  // the full audit history.
+  const activeSearchQuery = isSearchable(deferredSearchQuery) ? deferredSearchQuery.trim() : '';
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [assignmentTypeFilter, setAssignmentTypeFilter] = useState<AssignmentTypeFilter>('all');
   const [locationFilter, setLocationFilter] = useState<string>('all');
@@ -86,15 +84,34 @@ export default function HistoryPage() {
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = usePersistentState<PageSize>('tm.history.pageSize', 10);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const { data: assignments, isLoading } = useTelephonyAssignmentExtensionList();
+  const { data: assignments, isLoading, refetch: refetchAssignments } = useTelephonyAssignmentExtensionList();
   const { data: locations } = useTeamsApprovedLocationsList();
-  const { data: phoneNumbers } = useTeamsPhoneNumberAssignmentsList();
+  const { data: officeLocations } = useTelephonyLocationsList();
+  // Only used to label a row with its country/office. Read from the cache if
+  // another page has already loaded it; never downloads the inventory itself.
+  const { data: phoneNumbers, refetch: refetchPhoneNumbers, isFetching: loadingInventory } = useCachedPhoneNumberList();
 
-  const userById = useUserProfiles([
-    ...(assignments?.map((a: TelephonyAssignmentExtension) => a.entraiduser?.id) ?? []),
-    ...(assignments?.map((a: TelephonyAssignmentExtension) => a.assignedby?.id) ?? []),
-  ]);
+  // The location of an audit row comes from its phone number, so filtering by location needs the inventory.
+  // It is loaded on demand the first time a location is chosen, never for plain browsing.
+  const needsInventory = locationFilter !== 'all' && !phoneNumbers;
+  useEffect(() => {
+    if (needsInventory && !loadingInventory) void refetchPhoneNumbers();
+  }, [needsInventory, loadingInventory, refetchPhoneNumbers]);
+
+  // Name search and name sort match names already resolved by this or an
+  // earlier page. Reading the cache instead of subscribing to it stops the
+  // sort order feeding back into which page's names get fetched, which would
+  // oscillate. See PERF-PLAN.md 5.5 / 5.10 for the proper replacement.
+  const queryClient = useQueryClient();
+  const cachedDisplayName = useCallback(
+    (id?: string): string | undefined =>
+      id
+        ? queryClient.getQueryData<ResolvedUserProfile | null>(['user-profile', id])?.displayname ?? undefined
+        : undefined,
+    [queryClient]
+  );
 
   const phoneToLocation = useMemo(() => {
     const lookup = new Map<string, { countryCode: string; officeLocation: string | null; locationName: string | null }>();
@@ -110,10 +127,17 @@ export default function HistoryPage() {
     return lookup;
   }, [phoneNumbers]);
 
+  const countryNameByCode = useMemo(() => {
+    const map = new Map<string, string>();
+    locations?.forEach((l: TeamsApprovedLocations) => {
+      map.set(l.countryabbreviation, l.countryname || l.countryabbreviation);
+    });
+    return map;
+  }, [locations]);
+
   const getCountryName = (abbr: string | null) => {
-    if (!abbr || !locations) return null;
-    const loc = locations.find((l: TeamsApprovedLocations) => l.countryabbreviation === abbr);
-    return loc?.countryname || abbr;
+    if (!abbr) return null;
+    return countryNameByCode.get(abbr) || abbr;
   };
 
   const getStatusLabel = (status: string | undefined): string => {
@@ -125,68 +149,84 @@ export default function HistoryPage() {
   };
 
   const getActionTypeLabel = (type: string | undefined): string => {
-    return type?.trim() || 'Assign';
+    return isUnassignType(type) ? 'Unassignment' : 'Assignment';
   };
 
+  // Parse each timestamp once, not once per comparison.
+  const assignmentsWithTs = useMemo(
+    () =>
+      (assignments ?? []).map((a: TelephonyAssignmentExtension) => ({
+        a,
+        ts: a.assigneddatetime ? Date.parse(a.assigneddatetime) : 0,
+      })),
+    [assignments]
+  );
+
   const filteredAndSortedAssignments = useMemo(() => {
-    if (!assignments) return [];
+    // getQueryData hashes its key on every call, so each row's names are
+    // resolved once here rather than per predicate and per sort comparison.
+    let result = assignmentsWithTs.map(({ a, ts }) => ({
+      a,
+      ts,
+      sortName: cachedDisplayName(a.entraiduser?.id) ?? a.entraiduser?.displayname ?? '',
+      digits: numberDigits(a.phonenumberassignment?.telephonenumber),
+      statuses: [isUnassignType(a.assignmenttype) ? 'unassigned' : 'assigned', (a.assignmentstatus ?? '').trim().toLowerCase()],
+      haystack: [
+        cachedDisplayName(a.entraiduser?.id),
+        a.entraiduser?.displayname,
+        cachedDisplayName(a.assignedby?.id),
+        a.assignedby?.displayname,
+        a.phonenumberassignment?.telephonenumber,
+        isExtensionNumber(a.phonenumberassignment?.telephonenumber) ? 'extension' : '',
+        a.voiceroutingpolicy?.identity,
+        a.callingpolicy?.identity,
+        a.tenantdialplan?.identity,
+      ]
+        .filter(Boolean)
+        .join('\u0000')
+        .toLowerCase(),
+    }));
 
-    let result = [...assignments];
-
-    if (searchQuery) {
-      const query = searchQuery.toLowerCase();
-      result = result.filter(
-        (a: TelephonyAssignmentExtension) =>
-          (a.entraiduser?.id ? userById.get(a.entraiduser.id)?.displayname : undefined)?.toLowerCase().includes(query) ||
-          a.entraiduser?.displayname?.toLowerCase().includes(query) ||
-          (a.assignedby?.id ? userById.get(a.assignedby.id)?.displayname : undefined)?.toLowerCase().includes(query) ||
-          a.assignedby?.displayname?.toLowerCase().includes(query) ||
-          a.phonenumberassignment?.telephonenumber?.toLowerCase().includes(query) ||
-          a.voiceroutingpolicy?.identity?.toLowerCase().includes(query) ||
-          a.callingpolicy?.identity?.toLowerCase().includes(query) ||
-          a.tenantdialplan?.identity?.toLowerCase().includes(query)
-      );
+    if (activeSearchQuery) {
+      const query = parseSearch(activeSearchQuery);
+      result = result.filter(({ haystack, digits, statuses }) => matchesSearch(query, haystack, digits, statuses));
     }
 
     if (statusFilter !== 'all') {
-      result = result.filter((a: TelephonyAssignmentExtension) => {
-        return (a.assignmentstatus ?? '').trim().toLowerCase() === statusFilter.toLowerCase();
-      });
+      result = result.filter(({ a }) => (a.assignmentstatus ?? '').trim().toLowerCase() === statusFilter.toLowerCase());
     }
 
     if (assignmentTypeFilter !== 'all') {
-      result = result.filter((a: TelephonyAssignmentExtension) => {
-        return assignmentTypeFilter === 'Unassign'
-          ? isUnassignType(a.assignmenttype)
-          : !isUnassignType(a.assignmenttype);
-      });
+      result = result.filter(({ a }) =>
+        assignmentTypeFilter === 'Unassign' ? isUnassignType(a.assignmenttype) : !isUnassignType(a.assignmenttype)
+      );
     }
 
     if (locationFilter !== 'all') {
-      result = result.filter((a: TelephonyAssignmentExtension) => {
+      result = result.filter(({ a }) => {
         const locInfo = a.phonenumberassignment?.telephonenumber ? phoneToLocation.get(a.phonenumberassignment.telephonenumber) : null;
         return matchesLocationFilter(
-          { isocountrycode: locInfo?.countryCode ?? null, locationname: locInfo?.locationName ?? null },
+          {
+            // The row's own country covers a number that is no longer in the inventory.
+            isocountrycode: locInfo?.countryCode ?? a.approvedlocation?.countryabbreviation ?? null,
+            locationname: locInfo?.locationName ?? null,
+          },
           locationFilter
         );
       });
     }
 
-    result.sort((a: TelephonyAssignmentExtension, b: TelephonyAssignmentExtension) => {
+    result.sort((first, second) => {
+      const a = first.a;
+      const b = second.a;
       let comparison = 0;
       switch (sortField) {
-        case 'date': {
-          const timeA = a.assigneddatetime ? new Date(a.assigneddatetime).getTime() : 0;
-          const timeB = b.assigneddatetime ? new Date(b.assigneddatetime).getTime() : 0;
-          comparison = timeA - timeB;
+        case 'date':
+          comparison = first.ts - second.ts;
           break;
-        }
-        case 'assignedTo': {
-          const nameA = (a.entraiduser?.id ? userById.get(a.entraiduser.id)?.displayname : undefined) ?? a.entraiduser?.displayname ?? '';
-          const nameB = (b.entraiduser?.id ? userById.get(b.entraiduser.id)?.displayname : undefined) ?? b.entraiduser?.displayname ?? '';
-          comparison = nameA.localeCompare(nameB);
+        case 'assignedTo':
+          comparison = first.sortName.localeCompare(second.sortName);
           break;
-        }
         case 'status':
           comparison = getStatusLabel(a.assignmentstatus).localeCompare(getStatusLabel(b.assignmentstatus));
           break;
@@ -201,13 +241,24 @@ export default function HistoryPage() {
     });
 
     return result;
-  }, [assignments, searchQuery, statusFilter, assignmentTypeFilter, locationFilter, sortField, sortOrder, phoneToLocation, userById]);
+  }, [assignmentsWithTs, activeSearchQuery, statusFilter, assignmentTypeFilter, locationFilter, sortField, sortOrder, phoneToLocation, cachedDisplayName]);
 
   const totalPages = Math.ceil(filteredAndSortedAssignments.length / pageSize);
-  const paginatedAssignments = filteredAndSortedAssignments.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize
+  const paginatedAssignments = useMemo(
+    () => filteredAndSortedAssignments.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(({ a }) => a),
+    [filteredAndSortedAssignments, currentPage, pageSize]
   );
+
+  // Resolve names for the page on screen plus the next one, so paging forward
+  // does not wait on the connector.
+  const pageUserIds = useMemo(
+    () =>
+      filteredAndSortedAssignments
+        .slice((currentPage - 1) * pageSize, (currentPage + 1) * pageSize)
+        .flatMap(({ a }) => [a.entraiduser?.id, a.assignedby?.id]),
+    [filteredAndSortedAssignments, currentPage, pageSize]
+  );
+  const userById = useUserProfiles(pageUserIds);
 
   const handleSortChange = (value: string) => {
     const [field, order] = value.split(':');
@@ -223,12 +274,25 @@ export default function HistoryPage() {
     setCurrentPage(1);
   };
 
+  const handleRefreshRecords = async () => {
+    setIsRefreshing(true);
+    try {
+      await Promise.all([refetchAssignments(), refetchPhoneNumbers()]);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
   const hasActiveFilters = searchQuery || statusFilter !== 'all' || assignmentTypeFilter !== 'all' || locationFilter !== 'all';
   const activeFilterCount =
     (searchQuery ? 1 : 0) +
     (statusFilter !== 'all' ? 1 : 0) +
     (assignmentTypeFilter !== 'all' ? 1 : 0) +
     (locationFilter !== 'all' ? 1 : 0);
+
+  if (showInventoryHistory) {
+    return <InventoryOperationsHistory onBackToAssignments={() => setShowInventoryHistory(false)} />;
+  }
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 brand-shell">
@@ -238,9 +302,14 @@ export default function HistoryPage() {
         title="Assignment History"
         subtitle="Track all telephony assignment actions"
         actions={
-          <Badge variant="secondary" className="h-8 px-3 text-sm">
-            {filteredAndSortedAssignments.length} records
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Badge variant="secondary" className="h-8 px-3 text-sm">
+              {filteredAndSortedAssignments.length} records
+            </Badge>
+            <Button variant="outline" size="sm" onClick={() => setShowInventoryHistory(true)}>
+              Inventory history
+            </Button>
+          </div>
         }
       />
 
@@ -265,6 +334,12 @@ export default function HistoryPage() {
                   }}
                   className="pl-9"
                 />
+                {/* Absolute so showing it cannot reflow the toolbar. */}
+                {searchQuery.trim().length > 0 && !isSearchable(searchQuery) && (
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                    min {SEARCH_MIN_CHARS} characters
+                  </span>
+                )}
               </div>
 
               {/* Filters */}
@@ -302,8 +377,8 @@ export default function HistoryPage() {
                   searchPlaceholder="Search type..."
                   options={[
                     { value: 'all', label: 'All Types' },
-                    { value: 'Assign', label: 'Assign' },
-                    { value: 'Unassign', label: 'Unassign' },
+                    { value: 'Assign', label: 'Assignment' },
+                    { value: 'Unassign', label: 'Unassignment' },
                   ]}
                 />
 
@@ -313,7 +388,7 @@ export default function HistoryPage() {
                     setLocationFilter(val);
                     setCurrentPage(1);
                   }}
-                  phones={phoneNumbers}
+                  phones={officeLocations}
                   countries={locations}
                   className="w-[170px]"
                 />
@@ -336,14 +411,29 @@ export default function HistoryPage() {
                   </Button>
                 )}
               </div>
+
+              <Button
+                variant="outline"
+                size="icon"
+                className="shrink-0 self-start lg:self-auto"
+                onClick={handleRefreshRecords}
+                disabled={isLoading || isRefreshing}
+                title="Refresh records"
+                aria-label="Refresh records"
+              >
+                <RefreshCw className={`h-4 w-4 ${(isLoading || isRefreshing) ? 'animate-spin' : ''}`} />
+              </Button>
             </div>
             {hasActiveFilters && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Badge variant="secondary">{activeFilterCount} filters applied</Badge>
+                <Badge variant="secondary">{activeFilterCount} {activeFilterCount === 1 ? 'filter' : 'filters'} applied</Badge>
                 {searchQuery && <Badge variant="outline">Search: {searchQuery}</Badge>}
                 {statusFilter !== 'all' && <Badge variant="outline">Status: {statusFilter}</Badge>}
-                {assignmentTypeFilter !== 'all' && <Badge variant="outline">Type: {assignmentTypeFilter}</Badge>}
+                {assignmentTypeFilter !== 'all' && (
+                  <Badge variant="outline">Type: {assignmentTypeFilter === 'Unassign' ? 'Unassignment' : 'Assignment'}</Badge>
+                )}
                 {locationFilter !== 'all' && <Badge variant="outline">Location: {locationFilterLabel(locationFilter, locations)}</Badge>}
+                {locationFilter !== 'all' && !phoneNumbers && <Badge variant="secondary">Loading locations…</Badge>}
               </div>
             )}
           </CardContent>
@@ -380,7 +470,16 @@ export default function HistoryPage() {
             <Card className="brand-card">
               <div className="text-center py-16">
                 <History className="h-12 w-12 mx-auto text-muted-foreground/50 mb-3" />
-                <p className="text-muted-foreground">No assignment records found for the current filters</p>
+                {locationFilter !== 'all' && !phoneNumbers ? (
+                  <>
+                    <p className="text-muted-foreground">Loading locations to apply the filter…</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Each record's location comes from its phone number, so the inventory is read once. This can take a minute.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-muted-foreground">No assignment records found for the current filters</p>
+                )}
                 {hasActiveFilters && (
                   <Button variant="link" onClick={clearFilters} className="mt-2">
                     Clear filters
@@ -390,194 +489,194 @@ export default function HistoryPage() {
             </Card>
           ) : (
             paginatedAssignments.map((record: TelephonyAssignmentExtension, index: number) => {
-                    const locInfo = record.phonenumberassignment?.telephonenumber ? phoneToLocation.get(record.phonenumberassignment.telephonenumber) : null;
-                    const countryName = getCountryName(locInfo?.countryCode || null);
-                    const typeLabel = getActionTypeLabel(record.assignmenttype);
-                    const isUnassign = isUnassignType(record.assignmenttype);
-                    const assignedToName = record.entraiduser?.id
-                      ? (userById.get(record.entraiduser.id)?.displayname ?? record.entraiduser.displayname)
-                      : record.entraiduser?.displayname;
-                    const assignedByName = record.assignedby?.id
-                      ? (userById.get(record.assignedby.id)?.displayname ?? record.assignedby.displayname)
-                      : record.assignedby?.displayname;
-                    const dateLabel = formatDateTime(record.assigneddatetime);
-                    const hasPolicies = !!(record.voiceroutingpolicy?.identity || record.tenantdialplan?.identity || record.callingpolicy?.identity);
+              const locInfo = record.phonenumberassignment?.telephonenumber ? phoneToLocation.get(record.phonenumberassignment.telephonenumber) : null;
+              const countryName = getCountryName(locInfo?.countryCode || null);
+              const typeLabel = getActionTypeLabel(record.assignmenttype);
+              const isUnassign = isUnassignType(record.assignmenttype);
+              const assignedToName = record.entraiduser?.id
+                ? (userById.get(record.entraiduser.id)?.displayname ?? record.entraiduser.displayname)
+                : record.entraiduser?.displayname;
+              const assignedByName = record.assignedby?.id
+                ? (userById.get(record.assignedby.id)?.displayname ?? record.assignedby.displayname)
+                : record.assignedby?.displayname;
+              const dateLabel = formatDateTime(record.assigneddatetime);
+              const hasPolicies = !!(record.voiceroutingpolicy?.identity || record.tenantdialplan?.identity || record.callingpolicy?.identity);
 
-                    return (
-                      <motion.div
-                        key={record.id}
-                        initial={{ opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: Math.min(index * 0.03, 0.3), ease: 'easeOut' as const }}
-                      >
-                        <Card className="brand-card p-4 hover:shadow-md transition-shadow">
-                          <div className="flex items-start justify-between gap-3">
-                            {/* Identity + meta */}
-                            <div className="flex items-start gap-3 min-w-0">
-                              <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
-                                <span className="text-sm font-semibold text-primary">
-                                  {assignedToName?.charAt(0).toUpperCase() || '?'}
-                                </span>
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="font-semibold text-foreground truncate" title={assignedToName || undefined}>
-                                    {assignedToName || <span className="text-muted-foreground italic font-normal">Unknown user</span>}
-                                  </span>
-                                  {!isUnassign ? (
-                                    <Badge className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30 shrink-0">
-                                      <UserPlus className="h-3 w-3 mr-1" />
-                                      {typeLabel}
-                                    </Badge>
-                                  ) : (
-                                    <Badge className="bg-slate-500/15 text-slate-600 border-slate-500/30 shrink-0">
-                                      <UserMinus className="h-3 w-3 mr-1" />
-                                      {typeLabel}
-                                    </Badge>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-x-4 gap-y-1 flex-wrap mt-1.5 text-sm text-muted-foreground">
-                                  {record.phonenumberassignment?.telephonenumber && (
-                                    <span className="flex items-center gap-1.5 min-w-0">
-                                      <Phone className="h-3.5 w-3.5 text-chart-3 shrink-0" />
-                                      <span className="font-mono text-foreground truncate">{maskPhone(record.phonenumberassignment.telephonenumber)}</span>
-                                    </span>
-                                  )}
-                                  {countryName && (
-                                    <span className="flex items-center gap-1.5 min-w-0">
-                                      <Globe className="h-3.5 w-3.5 shrink-0" />
-                                      <span className="truncate">{countryName}</span>
-                                    </span>
-                                  )}
-                                  {locInfo?.officeLocation && (
-                                    <span className="flex items-center gap-1.5 min-w-0">
-                                      <Building2 className="h-3.5 w-3.5 shrink-0" />
-                                      <span className="truncate">{locInfo.officeLocation}</span>
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                            {/* Status + date */}
-                            <div className="flex flex-col items-end gap-1.5 shrink-0">
-                              <StatusBadge status={record.assignmentstatus} />
-                              {dateLabel && (
-                                <span className="flex items-center gap-1 text-xs text-muted-foreground whitespace-nowrap">
-                                  <Calendar className="h-3 w-3" />
-                                  {dateLabel}
-                                </span>
-                              )}
-                            </div>
+              return (
+                <motion.div
+                  key={record.id}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: Math.min(index * 0.03, 0.3), ease: 'easeOut' as const }}
+                >
+                  <Card className="brand-card p-4 hover:shadow-md transition-shadow">
+                    <div className="flex items-start justify-between gap-3">
+                      {/* Identity + meta */}
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
+                          <span className="text-sm font-semibold text-primary">
+                            {assignedToName?.charAt(0).toUpperCase() || '?'}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-foreground truncate" title={assignedToName || undefined}>
+                              {assignedToName || <span className="text-muted-foreground italic font-normal">Unknown user</span>}
+                            </span>
+                            {!isUnassign ? (
+                              <Badge className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30 shrink-0">
+                                <UserPlus className="h-3 w-3 mr-1" />
+                                {typeLabel}
+                              </Badge>
+                            ) : (
+                              <Badge className="bg-slate-500/15 text-slate-600 border-slate-500/30 shrink-0">
+                                <UserMinus className="h-3 w-3 mr-1" />
+                                {typeLabel}
+                              </Badge>
+                            )}
                           </div>
+                          <div className="flex items-center gap-x-4 gap-y-1 flex-wrap mt-1.5 text-sm text-muted-foreground">
+                            {record.phonenumberassignment?.telephonenumber && (
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <Phone className="h-3.5 w-3.5 text-chart-3 shrink-0" />
+                                <span className="font-mono text-foreground truncate">{record.phonenumberassignment.telephonenumber}</span>
+                              </span>
+                            )}
+                            {countryName && (
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <Globe className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">{countryName}</span>
+                              </span>
+                            )}
+                            {locInfo?.officeLocation && (
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <Building2 className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">{locInfo.officeLocation}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      {/* Status + date */}
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <StatusBadge status={record.assignmentstatus} />
+                        {dateLabel && (
+                          <span className="flex items-center gap-1 text-xs text-muted-foreground whitespace-nowrap">
+                            <Calendar className="h-3 w-3" />
+                            {dateLabel}
+                          </span>
+                        )}
+                      </div>
+                    </div>
 
-                          {/* Policies */}
-                          {hasPolicies && (
-                            <div className="mt-3 flex flex-wrap gap-2 sm:pl-[52px]">
-                              {record.voiceroutingpolicy?.identity && (
-                                <Badge variant="outline" className="text-xs font-normal max-w-[260px] border-chart-2 text-chart-2" title={`Voice Routing: ${record.voiceroutingpolicy.identity}`}>
-                                  <Shield className="h-3 w-3 mr-1 shrink-0" />
-                                  <span className="truncate">Voice Routing: {record.voiceroutingpolicy.identity}</span>
-                                </Badge>
-                              )}
-                              {record.tenantdialplan?.identity && (
-                                <Badge variant="outline" className="text-xs font-normal max-w-[260px]" title={`Dial Plan: ${record.tenantdialplan.identity}`}>
-                                  <Calendar className="h-3 w-3 mr-1 shrink-0" />
-                                  <span className="truncate">Dial Plan: {record.tenantdialplan.identity}</span>
-                                </Badge>
-                              )}
-                              {record.callingpolicy?.identity && (
-                                <Badge variant="secondary" className="text-xs font-normal max-w-[260px]" title={`Calling Policy: ${record.callingpolicy.identity}`}>
-                                  <Phone className="h-3 w-3 mr-1 shrink-0" />
-                                  <span className="truncate">Calling Policy: {record.callingpolicy.identity}</span>
-                                </Badge>
-                              )}
-                            </div>
-                          )}
+                    {/* Policies */}
+                    {hasPolicies && (
+                      <div className="mt-3 flex flex-wrap gap-2 sm:pl-[52px]">
+                        {record.voiceroutingpolicy?.identity && (
+                          <Badge variant="outline" className="text-xs font-normal max-w-[260px] border-chart-2 text-chart-2" title={`Voice Routing: ${record.voiceroutingpolicy.identity}`}>
+                            <Shield className="h-3 w-3 mr-1 shrink-0" />
+                            <span className="truncate">Voice Routing: {record.voiceroutingpolicy.identity}</span>
+                          </Badge>
+                        )}
+                        {record.tenantdialplan?.identity && (
+                          <Badge variant="outline" className="text-xs font-normal max-w-[260px]" title={`Dial Plan: ${record.tenantdialplan.identity}`}>
+                            <Calendar className="h-3 w-3 mr-1 shrink-0" />
+                            <span className="truncate">Dial Plan: {record.tenantdialplan.identity}</span>
+                          </Badge>
+                        )}
+                        {record.callingpolicy?.identity && (
+                          <Badge variant="secondary" className="text-xs font-normal max-w-[260px]" title={`Calling Policy: ${record.callingpolicy.identity}`}>
+                            <Phone className="h-3 w-3 mr-1 shrink-0" />
+                            <span className="truncate">Calling Policy: {record.callingpolicy.identity}</span>
+                          </Badge>
+                        )}
+                      </div>
+                    )}
 
-                          {/* Assigned by */}
-                          {assignedByName && (
-                            <div className="mt-2 sm:pl-[52px] text-xs text-muted-foreground">
-                              {isUnassign ? 'Unassigned by' : 'Assigned by'} <span className="font-medium text-foreground/80">{maskActor(assignedByName)}</span>
-                            </div>
-                          )}
-                        </Card>
-                      </motion.div>
-                    );
-                  })
-                )}
+                    {/* Assigned by */}
+                    {assignedByName && (
+                      <div className="mt-2 sm:pl-[52px] text-xs text-muted-foreground">
+                        {isUnassign ? 'Unassigned by' : 'Assigned by'} <span className="font-medium text-foreground/80">{assignedByName}</span>
+                      </div>
+                    )}
+                  </Card>
+                </motion.div>
+              );
+            })
+          )}
 
           {/* Pagination */}
           <Card className="brand-card shadow-sm">
             <div className="flex flex-col sm:flex-row items-center justify-between px-4 py-3 gap-3">
-            <div className="flex items-center gap-4">
-              <div className="flex items-center gap-2">
-                <span className="text-sm text-muted-foreground">Rows per page:</span>
-                <Combobox
-                  value={pageSize.toString()}
-                  onValueChange={(val: string) => {
-                    setPageSize(Number(val) as PageSize);
-                    setCurrentPage(1);
-                  }}
-                  className="w-[90px] h-8"
-                  clearable={false}
-                  searchPlaceholder="Search..."
-                  options={PAGE_SIZE_OPTIONS.map((size: number) => ({
-                    value: size.toString(),
-                    label: size.toString(),
-                  }))}
-                />
+              <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm text-muted-foreground">Rows per page:</span>
+                  <Combobox
+                    value={pageSize.toString()}
+                    onValueChange={(val: string) => {
+                      setPageSize(Number(val) as PageSize);
+                      setCurrentPage(1);
+                    }}
+                    className="w-[90px] h-8"
+                    clearable={false}
+                    searchPlaceholder="Search..."
+                    options={PAGE_SIZE_OPTIONS.map((size: number) => ({
+                      value: size.toString(),
+                      label: size.toString(),
+                    }))}
+                  />
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  {filteredAndSortedAssignments.length > 0 ? (
+                    <>
+                      Showing {(currentPage - 1) * pageSize + 1} to{' '}
+                      {Math.min(currentPage * pageSize, filteredAndSortedAssignments.length)} of{' '}
+                      {filteredAndSortedAssignments.length} records
+                    </>
+                  ) : (
+                    'No results'
+                  )}
+                </p>
               </div>
-              <p className="text-sm text-muted-foreground">
-                {filteredAndSortedAssignments.length > 0 ? (
-                  <>
-                    Showing {(currentPage - 1) * pageSize + 1} to{' '}
-                    {Math.min(currentPage * pageSize, filteredAndSortedAssignments.length)} of{' '}
-                    {filteredAndSortedAssignments.length} records
-                  </>
-                ) : (
-                  'No results'
-                )}
-              </p>
-            </div>
-            {totalPages > 1 && (
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage(1)}
-                  disabled={currentPage === 1}
-                >
-                  First
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((p: number) => Math.max(1, p - 1))}
-                  disabled={currentPage === 1}
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </Button>
-                <span className="text-sm text-muted-foreground px-2">
-                  Page {currentPage} of {totalPages}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((p: number) => Math.min(totalPages, p + 1))}
-                  disabled={currentPage === totalPages}
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage(totalPages)}
-                  disabled={currentPage === totalPages}
-                >
-                  Last
-                </Button>
-              </div>
-            )}
+              {totalPages > 1 && (
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage(1)}
+                    disabled={currentPage === 1}
+                  >
+                    First
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage((p: number) => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <span className="text-sm text-muted-foreground px-2">
+                    Page {currentPage} of {totalPages}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage((p: number) => Math.min(totalPages, p + 1))}
+                    disabled={currentPage === totalPages}
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage(totalPages)}
+                    disabled={currentPage === totalPages}
+                  >
+                    Last
+                  </Button>
+                </div>
+              )}
             </div>
           </Card>
         </div>

@@ -38,7 +38,7 @@ All five connectors must be available to the importing user; connections are
 | --- | --- | --- | --- | --- | --- |
 | 3.1 | Microsoft Dataverse | R | App + all flows | ☐ | |
 | 3.2 | Office 365 Users | R | App (signed-in profile + directory search) | ☐ | |
-| 3.3 | SharePoint | F | `ImportInventoryFile`, `BulkNumberUpload` | ☐ | |
+| 3.3 | SharePoint | F | `ImportInventoryFile` | ☐ | |
 | 3.4 | Office 365 Outlook | F | `ImportInventoryFile` failure emails | ☐ | |
 | 3.5 | Azure Automation | F | `ProcessInitiatedAssignment`, import flows | ☐ | |
 
@@ -50,7 +50,7 @@ All five connectors must be available to the importing user; connections are
 | 4.2 | Tables present: `vn_phonenumbers`, `vn_telephonylocations`, `vn_telephonycountrycodes`, `vn_voiceroutingpolicies`, `vn_tenantdialplans`, `vn_teamscallingpolicies`, `vn_telephonyauditassignments` | R | Core data model. | ☐ | |
 | 4.3 | Record-lock table `vn_recordlock` + alternate key **Active** | R | Created via `scripts/dv-lock-setup.ps1`; key must show *Active* before publish. | ☐ | |
 | 4.4 | Code app pushed (`pac code push`) and opens from the maker portal | R | Front end published & data sources registered. | ☐ | |
-| 4.5 | All four cloud flows turned **On** and connections re-bound | F | `StartImport`, `ImportInventoryFile`, `ProcessInitiatedAssignment`, `BulkNumberUpload`. | ☐ | |
+| 4.5 | All six cloud flows turned **On** and connections re-bound | F | `StartImport`, `ImportInventoryFile`, `ProcessInitiatedAssignment`, `ProcessRangeImport`, `ProcessExtensionImport`, `ProcessInventoryOffboarding`. | ☐ | |
 
 ## 5. Environment variables
 

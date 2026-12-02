@@ -10,14 +10,7 @@
   "localAppUrl": "http://localhost:3000",
   "logoPath": "Default",
   "connectionReferences": {
-    "22222222-2222-2222-2222-222222222222": {
-      "id": "/providers/Microsoft.PowerApps/apis/shared_office365users",
-      "displayName": "Office 365 Users",
-      "dataSources": [
-        "office365users"
-      ],
-      "dataSets": {}
-    }
+    "22222222-2222-2222-2222-222222222222": null
   },
   "databaseReferences": {
     "default.cds": {
@@ -57,6 +50,16 @@
         "recordlocks": {
           "entitySetName": "vn_recordlocks",
           "logicalName": "vn_recordlock"
+        },
+        "inventoryoperations": {
+          "entitySetName": "vn_inventoryoperationses",
+          "logicalName": "vn_inventoryoperations",
+          "isHidden": false
+        },
+        "inventoryoperationitems": {
+          "entitySetName": "vn_inventoryoperationitemses",
+          "logicalName": "vn_inventoryoperationitems",
+          "isHidden": false
         }
       },
       "environmentVariableName": ""

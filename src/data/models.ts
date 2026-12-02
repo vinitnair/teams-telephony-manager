@@ -1,7 +1,13 @@
+import { baseNumberOf, baseNumbersWithExtensions, isExtensionNumber } from '@/lib/extension';
+
 export interface MicrosoftEntraID {
   id: string;
   displayname?: string;
   mail?: string | null;
+  /** `<img>`-ready data URI, or null when the user has no photo. */
+  photourl?: string | null;
+  /** True once the directory lookup has settled, so the UI can show name, mail and photo together. */
+  profileresolved?: boolean;
   /** Maps to aadusers.accountenabled. */
   microsoftentraidaccountenabled?: boolean;
   /** Entra user type: 'Member' for internal users, 'Guest' for external/B2B. */
@@ -43,6 +49,10 @@ export interface TeamsPhoneNumberAssignments {
   agency?: string | null;
   /** Not present in the current Dataverse schema — kept optional for the UI. */
   hcode?: string | null;
+  /** For an extension number: the base number it belongs to. */
+  baseNumber?: string;
+  /** True for a base number that has extensions. It is a parent only: never assigned, never counted. */
+  hasExtensions?: boolean;
 }
 
 /** The three telephony-policy lookups carried on a phone-number record. */
@@ -52,6 +62,66 @@ export interface PhonePolicies {
   callingpolicy?: PolicyRef;
 }
 
+/**
+ * A number is free and can be handed out. This is the only status that
+ * releases a number; see `isPhoneAssigned`.
+ */
+export const UNASSIGNED_STATUSES = new Set(['unassigned']);
+
+/**
+ * A number belongs to a user. This app manages user assignments only, so
+ * `unassigned` and `userassigned` are the only two states in scope.
+ */
+export const ASSIGNED_STATUSES = new Set(['userassigned']);
+
+/**
+ * The single definition of "this number is assigned", shared by the dashboard
+ * KPIs, the phone grid and the stats behind them so they can never disagree.
+ *
+ * `phone.assigneduser` is only populated for rows whose lookups have been
+ * fetched on demand — the bulk inventory query never selects it — so callers
+ * that hold other evidence (e.g. the latest audit row) pass it in rather than
+ * relying on the lookup being present.
+ */
+export function isPhoneAssigned(
+  phone: TeamsPhoneNumberAssignments,
+  assignedByHistory = false
+): boolean {
+  const status = (phone.assignmentstatus ?? '').trim().toLowerCase();
+  // A blank status carries no information, so the caller's evidence decides.
+  if (!status) return phone.assigneduser != null || assignedByHistory;
+  if (UNASSIGNED_STATUSES.has(status)) return false;
+  // Only an explicit unassigned status frees a number. Any other spelling is
+  // treated as in use, so a number is never handed out on an unknown status.
+  return true;
+}
+
+/**
+ * Ties extension numbers to their base number, once, where the inventory is loaded. An extension takes the
+ * base number's country, location and range, so it always sits under its base; a base number that has
+ * extensions is marked as a parent. An extension whose base is not in the inventory keeps its own values.
+ */
+export function linkExtensions(phones: TeamsPhoneNumberAssignments[]): void {
+  const parents = baseNumbersWithExtensions(phones.map((phone) => phone.telephonenumber));
+  if (!parents.size) return;
+  const baseRows = new Map<string, TeamsPhoneNumberAssignments>();
+  for (const phone of phones) {
+    if (parents.has(phone.telephonenumber)) {
+      phone.hasExtensions = true;
+      baseRows.set(phone.telephonenumber, phone);
+    }
+  }
+  for (const phone of phones) {
+    if (!isExtensionNumber(phone.telephonenumber)) continue;
+    const base = baseNumberOf(phone.telephonenumber);
+    phone.baseNumber = base;
+    const parent = baseRows.get(base);
+    if (!parent) continue;
+    phone.isocountrycode = parent.isocountrycode;
+    phone.locationname = parent.locationname;
+    phone.numberrangetag = parent.numberrangetag;
+  }
+}
 export interface TeamsCallingPolicies {
   id: string;
   identity: string;

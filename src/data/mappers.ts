@@ -93,29 +93,79 @@ export function buildLocationInfoMap(
     if (!loc.vn_telephonylocationsid) continue;
     const countryId = loc._vn_isocountrycode_value;
     const isocountrycode = countryId ? isoByCountryId.get(countryId) ?? null : null;
-    const locationname = loc.vn_city || loc.vn_isosubdivision || loc.vn_locationid || null;
+    // The import creates country-level locations for numbers Teams gives no city or region.
+    const locationname = loc.vn_city || loc.vn_isosubdivision || 'Countrywide';
     map.set(loc.vn_telephonylocationsid, { isocountrycode, locationname });
   }
   return map;
 }
 
+/**
+ * Id -> identity lookups for the three telephony policies, built from the
+ * small policy reference tables (already loaded for the policy dropdowns).
+ * Used only to resolve the identities of the on-demand-fetched policy ids
+ * (see `mapPhoneLookupDetails`) — never from a bulk annotation on every row.
+ */
+export interface PhonePolicyMaps {
+  voiceRoutingById: Map<string, string>;
+  tenantDialPlanById: Map<string, string>;
+  callingPolicyById: Map<string, string>;
+}
+
+/**
+ * Map the base (lookup-free) columns of a phone row. `locationInfo` is passed
+ * in directly rather than resolved from the row's own location lookup: the
+ * caller fetches phones bucketed per location (via `$filter`, never
+ * `$select`), so which location a batch belongs to is already known. The
+ * assigned user and the three policies are intentionally left unset here —
+ * those lookups are only fetched on demand for visible rows, see
+ * `mapPhoneLookupDetails` and `usePhoneNumberDetails`.
+ */
 export function mapPhone(
   p: Vn_phonenumberses,
-  locationInfoById: Map<string, LocationInfo>
+  locationInfo: LocationInfo | null
 ): TeamsPhoneNumberAssignments {
-  const locationId = p._vn_locationid_value;
-  const info = locationId ? locationInfoById.get(locationId) : undefined;
+  return {
+    id: p.vn_phonenumbersid,
+    telephonenumber: p.vn_telephonenumber,
+    isocountrycode: locationInfo?.isocountrycode ?? null,
+    locationname: locationInfo?.locationname ?? null,
+    numberrangetag: p.vn_numberrangetag ?? null,
+    assignmentstatus: p.vn_assignmentstatus ?? null,
+    assigneduser: null,
+    policies: null,
+    agency: null,
+    hcode: null,
+  };
+}
 
-  const ann = p as unknown as Record<string, string | undefined>;
-  const formatted = (field: string) => ann[`${field}@OData.Community.Display.V1.FormattedValue`];
+/**
+ * Dataverse returns a lookup's primary name alongside its id, and the Power
+ * Apps client already requests annotations, so the assigned user's name costs
+ * nothing extra here. Only the mail address still needs the connector.
+ */
+const ASSIGNED_USER_NAME_ANNOTATION = '_vn_assigneduser_value@OData.Community.Display.V1.FormattedValue';
+
+/**
+ * Resolve the on-demand-fetched assigned-user id and policy ids for a single
+ * phone row (raw `_value` lookups selected only for the ids the UI actually
+ * needs at a given moment) into the friendly refs the UI displays. Policy
+ * display names come from the small reference-table maps; the assigned user's
+ * display name comes free with the lookup, and their mail address is filled in
+ * separately via the Office 365 connector (`useUserProfiles`/`useUserNames`).
+ */
+export function mapPhoneLookupDetails(
+  p: Vn_phonenumberses,
+  policyMaps: PhonePolicyMaps
+): Pick<TeamsPhoneNumberAssignments, 'assigneduser' | 'policies'> {
   const voiceroutingpolicy = p._vn_voiceroutingpolicy_value
-    ? { id: p._vn_voiceroutingpolicy_value, identity: p.vn_voiceroutingpolicyname ?? formatted('_vn_voiceroutingpolicy_value') ?? '' }
+    ? { id: p._vn_voiceroutingpolicy_value, identity: policyMaps.voiceRoutingById.get(p._vn_voiceroutingpolicy_value) ?? '' }
     : undefined;
   const tenantdialplan = p._vn_tenantdialplan_value
-    ? { id: p._vn_tenantdialplan_value, identity: p.vn_tenantdialplanname ?? formatted('_vn_tenantdialplan_value') ?? '' }
+    ? { id: p._vn_tenantdialplan_value, identity: policyMaps.tenantDialPlanById.get(p._vn_tenantdialplan_value) ?? '' }
     : undefined;
   const callingpolicy = p._vn_teamscallingpolicy_value
-    ? { id: p._vn_teamscallingpolicy_value, identity: p.vn_teamscallingpolicyname ?? formatted('_vn_teamscallingpolicy_value') ?? '' }
+    ? { id: p._vn_teamscallingpolicy_value, identity: policyMaps.callingPolicyById.get(p._vn_teamscallingpolicy_value) ?? '' }
     : undefined;
   const policies: PhonePolicies | null =
     voiceroutingpolicy || tenantdialplan || callingpolicy
@@ -123,18 +173,15 @@ export function mapPhone(
       : null;
 
   return {
-    id: p.vn_phonenumbersid,
-    telephonenumber: p.vn_telephonenumber,
-    isocountrycode: info?.isocountrycode ?? null,
-    locationname: info?.locationname ?? null,
-    numberrangetag: p.vn_numberrangetag ?? null,
-    assignmentstatus: p.vn_assignmentstatus ?? null,
     assigneduser: p._vn_assigneduser_value
-      ? { id: p._vn_assigneduser_value, displayname: p.vn_assignedusername }
+      ? {
+          id: p._vn_assigneduser_value,
+          displayname:
+            ((p as unknown as Record<string, unknown>)[ASSIGNED_USER_NAME_ANNOTATION] as string | undefined) ||
+            undefined,
+        }
       : null,
     policies,
-    agency: null,
-    hcode: null,
   };
 }
 
@@ -152,16 +199,19 @@ export function mapVoiceRoutingPolicy(x: Vn_voiceroutingpolicieses): TeamsOnline
 
 export function mapAssignment(a: Vn_telephonyauditassignmentses): TelephonyAssignmentExtension {
   const createdById = a._createdby_value;
+  const annotations = a as unknown as Record<string, unknown>;
   const createdByName =
     a.createdbyname ||
-    ((a as unknown as Record<string, unknown>)['_createdby_value@OData.Community.Display.V1.FormattedValue'] as
-      | string
-      | undefined);
+    (annotations['_createdby_value@OData.Community.Display.V1.FormattedValue'] as string | undefined);
+  // Arrives free with the row, so the history shows a name before the profile lookup finishes.
+  const assignedToName =
+    a.vn_assignedtoname ||
+    (annotations['_vn_assignedto_value@OData.Community.Display.V1.FormattedValue'] as string | undefined);
 
   return {
     id: a.vn_telephonyauditassignmentsid,
     entraiduser: a._vn_assignedto_value
-      ? { id: a._vn_assignedto_value, displayname: a.vn_assignedtoname }
+      ? { id: a._vn_assignedto_value, displayname: assignedToName }
       : undefined,
     phonenumberassignment: a.vn_telephonenumber
       ? { telephonenumber: a.vn_telephonenumber }

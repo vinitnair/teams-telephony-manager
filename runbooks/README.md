@@ -1,145 +1,54 @@
 # Runbooks
 
-Version-controlled **source of truth** for the **Azure Automation** runbooks that
-perform the Microsoft Teams + SharePoint side of telephony management. These were
-exported from the live Automation account and committed here for change review
-and redeploy. Keep this folder in sync with the published copies.
+The cloud flows call ten Azure Automation runbooks (an eleventh, `TTM-CheckAccess`, is a read-only access test). Import all eleven into **one** Automation account (the account named
+in `vn_AutomationAccountName`) using the same names as the file names without `.ps1`.
 
-- **Automation account:** `AA-Teams-Telephony-Manager`
-- **Resource group:** `RG-Teams_Telephony-Manager`
-- **Runtime:** PowerShell **7.2** (all runbooks below)
-- **Identity:** the account's **system-assigned managed identity**
+Install the runbooks **before** importing the solution: the flows are saved against the runbooks' parameters. Wait about
+3 minutes after publishing. See [../docs/AZURE-AUTOMATION.md](../docs/AZURE-AUTOMATION.md) for the account, identity and
+module set-up.
 
-See also: [docs/RUNBOOKS.md](../docs/RUNBOOKS.md) (contract & logic) and
-[docs/AZURE-AUTOMATION.md](../docs/AZURE-AUTOMATION.md) (account/identity/module
-setup).
+## Set up the Automation account
 
----
+- **Runtime:** PowerShell 7.2 for every runbook.
+- **Modules** (Automation account, Modules, runtime 7.2): `MicrosoftTeams` (version 7.8 or later, installed for the **PowerShell 7.2** runtime) and `Az.Accounts` (included with the runtime).
+- **Identity:** turn on the account's system-assigned managed identity. Every runbook signs in with it, so there are no
+  stored credentials.
+- **Rights for that identity (least privilege):**
+  - Microsoft Entra role **Teams Telephony Administrator**. This is enough for the number, policy and release commands;
+    do not use Global Administrator or Teams Administrator unless your tenant needs it.
+  - Microsoft Graph application permissions: **User.Read.All** (reads the user and the licence details) and
+    **LicenseAssignment.ReadWrite.All** (adds or removes the Teams Phone licence). Do **not** grant *User.ReadWrite.All*:
+    it also allows editing and deleting users, which these runbooks never do.
+  - SharePoint: grant **Sites.Selected** on the Graph API, then give the identity the *write* role on the one export site
+    only. Do **not** grant *Sites.ReadWrite.All*, which covers every site in the tenant.
+- **Keep the account private.** Do not give people the Automation Contributor role or let them start jobs by hand; only
+  the flows (through the Azure Automation connection) should start these runbooks, because the runbooks act with the
+  identity's rights.
+- **Publish** each runbook after importing it. A runbook left in draft is not started by the flows.
+- **Licence setting.** The Automation variable `TTM-TeamsPhoneLicenseSkus` (default `MCOEV`, Teams Phone Standard) lists the
+  licence SKU part numbers added when a number is assigned and removed when it is unassigned. A user who already has Phone
+  System through any licence (for example Microsoft 365 E5) is not given another. Set it to an empty value if licences are
+  handled another way (for example group-based licensing): the solution then never changes licences. Also add
+  `Organization.Read.All` (read-only) to the identity's Graph permissions: it is needed to look up the SKU.
+- **Do not run a runbook before the permissions are granted.** A managed identity caches its tokens.
 
-## Contents
+## The runbooks
 
-| File | Purpose | Started by (typical) |
-| --- | --- | --- |
-| `TTM-PSTNAssignment.ps1` | Assign a Teams Phone licence + Direct Routing number to a user and (optionally) grant the three policies. Retries the number assignment. | Assignment flow |
-| `TTM-PSTNUnassignment.ps1` | Remove the user's phone number, clear the three policies, and remove the Teams Phone licence. | Unassignment flow |
-| `Add-NewPhoneNumbers.ps1` | Upload a contiguous range of Direct Routing numbers to the Teams inventory, tag them, and export the range to `NewlyAddedPhoneNumbers.csv` in SharePoint. | Bulk number upload flow |
-| `Export-PhoneNumberAssignments.ps1` | Export the Teams phone-number inventory + assignment state to `AvailablePhoneNumbers.csv` in SharePoint. | Inventory import flow |
-| `Export-AppliedPolicies.ps1` | Export voice-enabled users and their applied policies to `AppliedPolicies.csv` in SharePoint. | Inventory import flow |
-| `Export-VoiceRoutingPolicies.ps1` | Export online voice routing policies to `VoiceRoutingPolicies.csv` in SharePoint. | Reference-data import flow |
-| `Export-TenantDialPlans.ps1` | Export tenant dial plans to `TenantDialPlans.csv` in SharePoint. | Reference-data import flow |
-| `Export-TeamsCallingPolicies.ps1` | Export Teams calling policies to `TeamsCallingPolicies.csv` in SharePoint. | Reference-data import flow |
+| Runbook | Used by | What it does | Inputs (set by the flow) |
+| --- | --- | --- | --- |
+| `TTM-PSTNAssignment` | `ProcessInitiatedAssignment` | Assigns a Direct Routing number to a user, adds the Teams Phone licence and applies the chosen policies. If the licence step fails, nothing else is assigned and each skipped step is reported as failed. Refuses (changing nothing) when the number is held by someone else or the user already holds another number, and puts the previous policies back if the assignment fails. | `UserId`, `PhoneNumber`, optional `OnlineVoiceRoutingPolicy`, `TenantDialPlan`, `TeamsCallingPolicy` |
+| `TTM-PSTNUnassignment` | `ProcessInitiatedAssignment` | Removes the number and the three policies from the user and removes the Teams Phone licence. It refuses to do anything unless the user really holds that number in Teams. Messages name the person, not the object id. | `UserId`, `PhoneNumber` |
+| `TTM-ReleasePhoneNumbers` | `ProcessInventoryOffboarding` | Releases approved, unassigned numbers (including `+base;ext=NNN` extension numbers) from Teams and verifies each one is gone. | `TelephoneNumbers` |
+| `TTM-UploadPhoneNumbers` | `ProcessRangeImport` | Uploads added ranges to Teams as Direct Routing numbers with their range tag. Numbers Teams already lists are never uploaded again or changed; each range is checked again afterwards and reported as `Uploaded`, `AlreadyInTeams`, `PartiallyUploaded` or `Failed`. At most 10,000 numbers per range and 30,000 per job. | `Ranges` (plain text: `first~last~tag`, ranges separated by `;`) |
+| `TTM-UploadExtensionNumbers` | `ProcessExtensionImport` | Uploads Direct Routing extension numbers (`+base;ext=NNN`) to Teams. Numbers Teams already lists are never uploaded again or changed; the missing ones go in one upload order, then every base number is checked again and reported as `Uploaded`, `AlreadyInTeams`, `PartiallyUploaded` or `Failed`. The base number itself is never uploaded. At most 1,000 extensions per base number and 3,000 per job. | `Extensions` (plain text: `base~ext,ext,...`, base numbers separated by `;`) |
+| `TTM-CheckAccess` | Started by hand | Proves what the managed identity can really do: signs in to Teams and Graph, reads users and licence SKUs, sends an **empty** licence change (nothing is changed) and writes then deletes one small file in the export library. Run it by hand or through the script; the flows never call it. | `TestUserId`, `SharePointSiteUrl`, `SharePointLibrary` |
+| `Export-PhoneNumberAssignments` | `StartImport` | Exports every phone number with its status, user and range tag as CSV pages to SharePoint. It asks Teams for "the numbers after the last one" (Teams returns them in order) instead of skipping ahead, so it takes minutes for 200,000 numbers. | `SharePointSiteURL`, `DocLib` |
+| `Export-AppliedPolicies` | `StartImport` | Exports the policies applied to each assigned user, including meeting-room and resource accounts and disabled accounts that still hold a number. An extension number keeps its `;ext=` part, so each extension gets its own policies. Prints how many numbers have a holder it could not read. | `SharePointSiteURL`, `DocLib` |
+| `Export-TeamsCallingPolicies` | `StartImport` | Exports the Teams calling policies. | `SharePointSiteURL`, `DocLib` |
+| `Export-TenantDialPlans` | `StartImport` | Exports the tenant dial plans. | `SharePointSiteURL`, `DocLib` |
+| `Export-VoiceRoutingPolicies` | `StartImport` | Exports the online voice routing policies. | `SharePointSiteURL`, `DocLib` |
 
-> This solution is scoped to **Direct Routing** numbers.
+## Check the setup
 
----
-
-## Parameters
-
-### Provisioning runbooks
-
-`TTM-PSTNAssignment.ps1`
-
-| Parameter | Required | Notes |
-| --- | --- | --- |
-| `UserId` | yes | Entra object id or UPN of the assignee. |
-| `PhoneNumber` | yes | E.164. |
-| `PhoneNumberType` | no (default `DirectRouting`) | `ValidateSet` is `DirectRouting` only. |
-| `OnlineVoiceRoutingPolicy` | no | Granted only if supplied. |
-| `TenantDialPlan` | no | Granted only if supplied. |
-| `TeamsCallingPolicy` | no | Granted only if supplied. |
-
-`TTM-PSTNUnassignment.ps1`
-
-| Parameter | Required | Notes |
-| --- | --- | --- |
-| `UserId` | yes | Entra object id or UPN. Removes the number (`-RemoveAll`), clears the three policies, and removes the Teams Phone licence. |
-
-Both emit a **JSON array** to the job output, one object per action with
-`assignmenttype`, `assignmentidentity`, `assignmentstatus` (bool) and
-`assignmenterrormsg`. The calling flow parses this to write status back to
-Dataverse.
-
-### Inventory / export runbooks
-
-| Parameter | Required | Notes |
-| --- | --- | --- |
-| `SharePointSiteURL` | yes | Full site URL hosting the document library. |
-| `DocLib` | yes | Display name of the document library. CSVs are written under the `TeamsTelephonyManagerFiles` folder in **replace** mode. |
-
-`Add-NewPhoneNumbers.ps1` additionally takes `StartNumber` and `EndNumber`
-(E.164, `EndNumber >= StartNumber`, max 10,000 per order).
-
----
-
-## Prerequisites (in the Automation account)
-
-1. **System-assigned managed identity** enabled and granted the required Teams
-   telephony + Microsoft Graph rights (the provisioning runbooks assign/remove
-   Teams Phone licences and read users via Graph).
-2. **MicrosoftTeams** PowerShell module imported (pin a known-good version).
-3. **Az.Accounts** module imported, used by the **export** runbooks
-   (`Connect-AzAccount -Identity`). The **provisioning** runbooks deliberately do
-   **not** import Az.Accounts (it conflicts with MicrosoftTeams assemblies in
-   reused sandboxes); they get a Graph token from the `IDENTITY_ENDPOINT` REST
-   endpoint instead.
-4. Runtime: **PowerShell 7.2**.
-
----
-
-## How identity / auth works
-
-| Runbook group | Teams | Graph / Azure |
-| --- | --- | --- |
-| Provisioning (`TTM-*`) | `Connect-MicrosoftTeams -Identity` | Graph token via `IDENTITY_ENDPOINT` REST (no Az.Accounts) |
-| Export / inventory | `Connect-MicrosoftTeams -Identity` | `Connect-AzAccount -Identity` |
-
----
-
-## Deploy / update
-
-Portal: Automation account → **Runbooks** → open the runbook (or create a
-**PowerShell 7.2** runbook with the matching name) → paste the file contents →
-**Test pane** → **Publish**.
-
-CLI (illustrative, replace `<Name>` with the runbook name, e.g.
-`TTM-PSTNAssignment`):
-
-```powershell
-az automation runbook replace-content `
-  --automation-account-name "AA-Teams-Telephony-Manager" `
-  --resource-group "RG-Teams_Telephony-Manager" `
-  --name "<Name>" `
-  --content "@.\<Name>.ps1"
-
-az automation runbook publish `
-  --automation-account-name "AA-Teams-Telephony-Manager" `
-  --resource-group "RG-Teams_Telephony-Manager" `
-  --name "<Name>"
-```
-
-After publishing, confirm the corresponding cloud flow's Azure Automation action
-points at the runbook and passes the parameters above.
-
----
-
-## Re-exporting the committed source
-
-To refresh this folder from the live account (e.g. after an out-of-band edit):
-
-```powershell
-$sub='<subscriptionId>'; $rg='RG-Teams_Telephony-Manager'; $aa='AA-Teams-Telephony-Manager'
-$t = az account get-access-token --resource https://management.azure.com --query accessToken -o tsv
-$h = @{ Authorization = "Bearer $t" }
-$names = 'TTM-PSTNAssignment','TTM-PSTNUnassignment','Add-NewPhoneNumbers',
-         'Export-PhoneNumberAssignments','Export-AppliedPolicies',
-         'Export-VoiceRoutingPolicies','Export-TenantDialPlans','Export-TeamsCallingPolicies'
-foreach ($n in $names) {
-  $u = "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Automation/automationAccounts/$aa/runbooks/$n/content?api-version=2023-11-01"
-  Invoke-RestMethod -Uri $u -Headers $h | Set-Content ".\$n.ps1" -NoNewline -Encoding utf8
-}
-```
-
-> Only the **PowerShell 7.2** runbooks are committed here. The account also
-> contains older PowerShell 5.1 runbooks (`PSTNAssignment`, `PSTNUnassignment`,
-> `GetAvailableTeamsPhoneNumbers`, `Get*`) that predate the 7.2 set; they are not
-> part of the current solution source.
+Start `TTM-ReleasePhoneNumbers` from the Azure portal with a number that does not exist, for example `+10000000000`. It
+should finish with the result `AlreadyAbsent` and change nothing.

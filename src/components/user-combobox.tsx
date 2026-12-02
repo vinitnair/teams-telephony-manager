@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { Check, ChevronsUpDown, User, X } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, isSearchable, SEARCH_MIN_CHARS } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import {
   Command,
@@ -16,7 +16,6 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
-import { maskEmail } from '@/lib/mask';
 
 export interface UserOption {
   id: string;
@@ -68,7 +67,8 @@ export function UserCombobox({
 
   useEffect(() => {
     if (!isAsync) return;
-    const handle = setTimeout(() => onSearch?.(searchQuery), 250);
+    const term = searchQuery.trim();
+    const handle = setTimeout(() => onSearch?.(isSearchable(term) ? term : ''), 250);
     return () => clearTimeout(handle);
   }, [isAsync, onSearch, searchQuery]);
 
@@ -79,8 +79,11 @@ export function UserCombobox({
     [users, value, selectedOption]
   );
 
+  const MAX_VISIBLE_USERS = 50;
+
+  // Always apply client-side filtering, even in async mode.
+  // This gives instant feedback on loaded results while server search is in flight.
   const filteredUsers = useMemo(() => {
-    if (isAsync) return users;
     if (!searchQuery) return users;
     const query = searchQuery.toLowerCase();
     return users.filter(
@@ -88,7 +91,13 @@ export function UserCombobox({
         user.displayname.toLowerCase().includes(query) ||
         user.mail?.toLowerCase().includes(query)
     );
-  }, [isAsync, users, searchQuery]);
+  }, [users, searchQuery]);
+
+  const displayedUsers = useMemo(
+    () => filteredUsers.slice(0, MAX_VISIBLE_USERS),
+    [filteredUsers]
+  );
+  const hasMoreUsers = filteredUsers.length > MAX_VISIBLE_USERS;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -152,12 +161,12 @@ export function UserCombobox({
             <CommandEmpty>
               {isAsync && loading
                 ? 'Searching…'
-                : isAsync && searchQuery.trim().length < 2
-                  ? 'Type at least 2 characters to search…'
+                : isAsync && !isSearchable(searchQuery)
+                  ? `Type at least ${SEARCH_MIN_CHARS} characters to search…`
                   : 'No users found.'}
             </CommandEmpty>
             <CommandGroup>
-              {filteredUsers.map((user: UserOption) => (
+              {displayedUsers.map((user: UserOption) => (
                 <CommandItem
                   key={user.id}
                   value={user.id}
@@ -181,7 +190,7 @@ export function UserCombobox({
                       )}
                     </div>
                     {user.mail && (
-                      <p className="text-xs text-muted-foreground truncate">{maskEmail(user.mail)}</p>
+                      <p className="text-xs text-muted-foreground truncate">{user.mail}</p>
                     )}
                   </div>
                   <Check
@@ -192,6 +201,11 @@ export function UserCombobox({
                   />
                 </CommandItem>
               ))}
+              {hasMoreUsers && (
+                <div className="py-2 px-3 text-xs text-muted-foreground text-center border-t">
+                  Showing {MAX_VISIBLE_USERS} of {filteredUsers.length} results. Type to refine.
+                </div>
+              )}
             </CommandGroup>
           </CommandList>
         </Command>

@@ -291,7 +291,7 @@ Beyond the code app, the repo carries the operational helpers:
 | `scripts/assign-test-user-role.ps1` | Assign the **Telephony Team User** role to a test user and remove all other roles (`-Apply` to commit). |
 | `scripts/share-app.ps1` | Share the code app with a user (`CanView` / `CanEdit`) via the Power Apps API. |
 | `scripts/inspect-flow-emails.ps1` | Read-only audit of `SendEmailV2` actions across all cloud flows, flagging any missing the `From` parameter. |
-| `runbooks/*.ps1` | Version-controlled source for the 8 PowerShell 7.2 Azure Automation runbooks (`TTM-PSTNAssignment`/`TTM-PSTNUnassignment`, `Add-NewPhoneNumbers`, five `Export-*`), see [RUNBOOKS.md](RUNBOOKS.md). |
+| `runbooks/*.ps1` | Version-controlled source for the 11 PowerShell 7.2 Azure Automation runbooks (`TTM-PSTNAssignment`/`TTM-PSTNUnassignment`, `TTM-ReleasePhoneNumbers`, `TTM-UploadPhoneNumbers`, `TTM-UploadExtensionNumbers`, `TTM-CheckAccess`, five `Export-*`), see [RUNBOOKS.md](RUNBOOKS.md). |
 | `runbooks/README.md` | Runbook inventory, parameters, prerequisites, and deploy/re-export steps. |
 | `solution/TeamsTelephonyManagerSolution_unmanaged.zip` | Latest exported unmanaged solution package, see [solution/README.md](../solution/README.md). |
 

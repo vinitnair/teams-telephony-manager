@@ -19,9 +19,9 @@ try {
     # Settings
     # ================================
     $FolderName = "TeamsTelephonyManagerFiles"
-    $fileName   = "AvailablePhoneNumbers.csv"
-    $tempPath   = Join-Path $env:TEMP $fileName
+    $BaseName   = "AvailablePhoneNumbers"
     $BatchSize  = 1000
+    $pageSize   = 5000
 
     # ================================
     # Authentication
@@ -69,26 +69,92 @@ try {
     }
 
     # ================================
-    # Retrieve All Direct Routing Numbers
+    # Resolve SharePoint drive up front
     # ================================
-    $allNumbers = @()
-    $skip       = 0
+    # Pages are uploaded as soon as they fill, so memory stays flat whatever
+    # the inventory size. Holding every number first ran out of memory in the
+    # Azure sandbox at 169,257 numbers.
+    function Get-GraphToken {
+        $t = (Get-AzAccessToken -ResourceUrl "https://graph.microsoft.com").Token
+        if (-not $t) { throw "Failed to acquire Microsoft Graph token." }
+        $t
+    }
+
+    $headers = @{ Authorization = "Bearer $(Get-GraphToken)"; "Content-Type" = "application/json" }
+
+    $spSiteUri = [System.Uri]$SharePointSiteURL
+    $siteIdUri = "https://graph.microsoft.com/v1.0/sites/$($spSiteUri.Host):$($spSiteUri.AbsolutePath)?`$select=id"
+    $siteId    = (Invoke-RestMethod -Method GET -Uri $siteIdUri -Headers $headers -ErrorAction Stop).id
+    if (-not $siteId) { throw "Unable to resolve SharePoint Site ID." }
+
+    $docLibDrives  = Invoke-RestMethod -Method GET -Uri "https://graph.microsoft.com/v1.0/sites/$siteId/drives?`$select=id,name" -Headers $headers -ErrorAction Stop
+    $docLibDriveId = ($docLibDrives.value | Where-Object { $_.name -eq $DocLib }).id
+    if (-not $docLibDriveId) { throw "Document library '$DocLib' not found." }
+
+    $folderEsc = [Uri]::EscapeDataString($FolderName)
+
+    function Send-FileToSharePoint {
+        param([string]$Name, [string]$Path)
+        # token re-read per upload: a large export can outlast a single token
+        $uploadHeaders = @{ Authorization = "Bearer $(Get-GraphToken)"; "Content-Type" = "application/octet-stream" }
+        $fileEsc = [Uri]::EscapeDataString($Name)
+        $uri   = "https://graph.microsoft.com/v1.0/drives/$docLibDriveId/root:/$folderEsc/${fileEsc}:/content?@microsoft.graph.conflictBehavior=replace"
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        Invoke-RestMethod -Method PUT -Uri $uri -Headers $uploadHeaders -Body $bytes -ErrorAction Stop | Out-Null
+        Write-Output "Uploaded $Name"
+    }
+
+    # A run that dies part-way must not leave the previous manifest pointing at
+    # a mix of old and newly overwritten pages.
+    $manifestName = "{0}_manifest.csv" -f $BaseName
+    $manifestPath = Join-Path $env:TEMP $manifestName
+    Set-Content -Path $manifestPath -Value @('FileName') -Encoding UTF8
+    Send-FileToSharePoint -Name $manifestName -Path $manifestPath
+
+    $page      = [System.Collections.Generic.List[object]]::new()
+    $pageFiles = [System.Collections.Generic.List[string]]::new()
+    $total     = 0
+
+    function Write-Page {
+        $pageName = "{0}_{1:D4}.csv" -f $BaseName, ($pageFiles.Count + 1)
+        $pagePath = Join-Path $env:TEMP $pageName
+        $page | Export-Csv -Path $pagePath -NoTypeInformation -Encoding UTF8
+        Send-FileToSharePoint -Name $pageName -Path $pagePath
+        Remove-Item -LiteralPath $pagePath -Force
+        $pageFiles.Add($pageName)
+        $page.Clear()
+    }
+
+    # ================================
+    # Retrieve Direct Routing numbers, writing each page as it fills
+    # ================================
+    # Teams returns numbers in ascending order, so each request asks for the numbers after the last one
+    # seen instead of skipping ahead. A skip gets slower the deeper it goes (about 3 seconds at the start
+    # and 13 seconds at 190,000 numbers); "numbers after X" stays at about 1.3 seconds however far in
+    # it is, so a full export takes minutes instead of most of an hour. The result is the same set.
+    $last = $null
 
     while ($true) {
 
-        Write-Output "Fetching batch Skip=$skip Top=$BatchSize"
+        Write-Output "Fetching batch after $(if ($last) { $last } else { 'the start' }) Top=$BatchSize"
 
-        $batch = Get-CsPhoneNumberAssignment -Skip $skip -Top $BatchSize -ErrorAction Stop
+        $batch = @(
+            if ($last) { Get-CsPhoneNumberAssignment -TelephoneNumberGreaterThan $last -Top $BatchSize -ErrorAction Stop }
+            else       { Get-CsPhoneNumberAssignment -Top $BatchSize -ErrorAction Stop }
+        )
 
-        if (-not $batch -or $batch.Count -eq 0) {
+        if ($batch.Count -eq 0) {
             Write-Output "No more records returned from Teams."
             break
         }
 
-        # ================================
-        # Filter Direct Routing Numbers
-        # ================================
-        $directRoutingBatch = $batch |
+        $newLast = "$($batch[-1].TelephoneNumber)"
+        if (-not $newLast -or ($last -and $newLast -ceq $last)) {
+            throw "Teams did not advance past '$last'; stopping instead of repeating the same page."
+        }
+        $last = $newLast
+
+        $directRoutingBatch = @($batch |
             Where-Object { $_.NumberType -eq "DirectRouting" } |
             Select-Object `
                 TelephoneNumber,
@@ -103,87 +169,34 @@ try {
                 @{
                     Name       = "Tags"
                     Expression = { Format-PhoneNumberTags $_ }
-                }
+                })
+
+        # Sanitize free-text columns (strip comma / quote / CR / LF so the
+        # importer's naive CSV split stays column-aligned)
+        foreach ($rec in $directRoutingBatch) {
+            foreach ($prop in $rec.PSObject.Properties) {
+                if ($null -eq $prop.Value) { $prop.Value = ''; continue }
+                $prop.Value = (("$($prop.Value)") -replace '[\r\n,"]', ' ').Trim()
+            }
+            $page.Add($rec)
+            $total++
+            if ($page.Count -eq $pageSize) { Write-Page }
+        }
 
         if ($directRoutingBatch.Count -gt 0) {
-            $allNumbers += $directRoutingBatch
             Write-Output "Direct Routing Numbers Added: $($directRoutingBatch.Count)"
         }
 
         Write-Output "Total Records Retrieved From Teams: $($batch.Count)"
-
-        # ================================
-        # Increment Pagination
-        # ================================
-        $skip += $BatchSize
     }
 
-    Write-Output "Final Direct Routing Number Count: $($allNumbers.Count)"
+    if ($page.Count -gt 0) { Write-Page }
+
+    Write-Output "Final Direct Routing Number Count: $total"
 
     # ================================
-    # Build records
+    # Manifest last: it is the signal that every page listed in it is complete
     # ================================
-    $records  = @($allNumbers)
-    $BaseName = "AvailablePhoneNumbers"
-
-    # ================================
-    # Sanitize free-text columns (strip comma / quote / CR / LF so the
-    # importer's naive CSV split stays column-aligned)
-    # ================================
-    foreach ($rec in $records) {
-        foreach ($prop in $rec.PSObject.Properties) {
-            if ($null -eq $prop.Value) { $prop.Value = ''; continue }
-            $prop.Value = (("$($prop.Value)") -replace '[\r\n,"]', ' ').Trim()
-        }
-    }
-
-    # ================================
-    # Acquire Graph Token + resolve SharePoint drive
-    # ================================
-    $token = (Get-AzAccessToken -ResourceUrl "https://graph.microsoft.com").Token
-    if (-not $token) { throw "Failed to acquire Microsoft Graph token." }
-
-    $headers = @{ Authorization = "Bearer $token"; "Content-Type" = "application/json" }
-
-    $spSiteUri = [System.Uri]$SharePointSiteURL
-    $siteIdUri = "https://graph.microsoft.com/v1.0/sites/$($spSiteUri.Host):$($spSiteUri.AbsolutePath)?`$select=id"
-    $siteId    = (Invoke-RestMethod -Method GET -Uri $siteIdUri -Headers $headers -ErrorAction Stop).id
-    if (-not $siteId) { throw "Unable to resolve SharePoint Site ID." }
-
-    $docLibDrives  = Invoke-RestMethod -Method GET -Uri "https://graph.microsoft.com/v1.0/sites/$siteId/drives?`$select=id,name" -Headers $headers -ErrorAction Stop
-    $docLibDriveId = ($docLibDrives.value | Where-Object { $_.name -eq $DocLib }).id
-    if (-not $docLibDriveId) { throw "Document library '$DocLib' not found." }
-
-    $folderEsc     = [Uri]::EscapeDataString($FolderName)
-    $uploadHeaders = @{ Authorization = "Bearer $token"; "Content-Type" = "application/octet-stream" }
-
-    function Send-FileToSharePoint {
-        param([string]$Name, [string]$Path)
-        $fileEsc = [Uri]::EscapeDataString($Name)
-        $uri   = "https://graph.microsoft.com/v1.0/drives/$docLibDriveId/root:/$folderEsc/${fileEsc}:/content?@microsoft.graph.conflictBehavior=replace"
-        $bytes = [System.IO.File]::ReadAllBytes($Path)
-        Invoke-RestMethod -Method PUT -Uri $uri -Headers $uploadHeaders -Body $bytes -ErrorAction Stop | Out-Null
-        Write-Output "Uploaded $Name"
-    }
-
-    # ================================
-    # Write paged CSV (<= 5000 rows/page) + manifest, then upload
-    # ================================
-    $pageSize  = 5000
-    $pageFiles = @()
-    for ($i = 0; $i -lt $records.Count; $i += $pageSize) {
-        $end      = [Math]::Min($i + $pageSize - 1, $records.Count - 1)
-        $chunk    = @($records[$i..$end])
-        $idx      = [int]($i / $pageSize) + 1
-        $pageName = "{0}_{1:D4}.csv" -f $BaseName, $idx
-        $pagePath = Join-Path $env:TEMP $pageName
-        $chunk | Export-Csv -Path $pagePath -NoTypeInformation -Encoding UTF8
-        Send-FileToSharePoint -Name $pageName -Path $pagePath
-        $pageFiles += $pageName
-    }
-
-    $manifestName  = "{0}_manifest.csv" -f $BaseName
-    $manifestPath  = Join-Path $env:TEMP $manifestName
     $manifestLines = @('FileName') + $pageFiles
     Set-Content -Path $manifestPath -Value $manifestLines -Encoding UTF8
     Send-FileToSharePoint -Name $manifestName -Path $manifestPath

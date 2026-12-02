@@ -5,10 +5,11 @@ Telephony Manager app, for easy deployment into a new environment.
 
 | File | Solution unique name | Version | Type |
 | --- | --- | --- | --- |
-| `TeamsTelephonyManagerSolution_unmanaged.zip` | `TeamsTelephonyManagerSolution` | 1.4.1.4 | Unmanaged |
+| `TeamsTelephonyManagerSolution_unmanaged.zip` | `TeamsTelephonyManagerSolution` | 2.0.1.0 | Unmanaged |
 
-> Exported from **Demo Production Asia** (`yourorg.crm.dynamics.com`).
-> Re-export after schema changes, see "Re-exporting" below.
+> Contains six cloud flows, ten tables, the security role and the built code app. The app inside the package carries the
+> generic sample branding; rebuild and push the source in this repo to use your own. Update the runbooks in
+> [../runbooks/](../runbooks/README.md) together with the solution. Re-export after schema changes, see "Re-exporting" below.
 
 > **Environment-agnostic:** the package ships environment-variable
 > *definitions* only. The source environment's *values* (Dataverse URL,

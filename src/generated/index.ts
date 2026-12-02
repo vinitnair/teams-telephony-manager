@@ -7,6 +7,8 @@
 export * as AadusersModel from './models/AadusersModel';
 export * as CommonModels from './models/CommonModels';
 export * as Office365UsersModel from './models/Office365UsersModel';
+export * as Vn_inventoryoperationitemsesModel from './models/Vn_inventoryoperationitemsesModel';
+export * as Vn_inventoryoperationsesModel from './models/Vn_inventoryoperationsesModel';
 export * as Vn_phonenumbersesModel from './models/Vn_phonenumbersesModel';
 export * as Vn_recordlocksModel from './models/Vn_recordlocksModel';
 export * as Vn_teamscallingpoliciesesModel from './models/Vn_teamscallingpoliciesesModel';
@@ -19,6 +21,8 @@ export * as Vn_voiceroutingpoliciesesModel from './models/Vn_voiceroutingpolicie
 // Services
 export * from './services/AadusersService';
 export * from './services/Office365UsersService';
+export * from './services/Vn_inventoryoperationitemsesService';
+export * from './services/Vn_inventoryoperationsesService';
 export * from './services/Vn_phonenumbersesService';
 export * from './services/Vn_recordlocksService';
 export * from './services/Vn_teamscallingpoliciesesService';

@@ -29,8 +29,8 @@ export function PageHero({ icon: Icon, title, subtitle, actions, className }: Pa
       <div className="pointer-events-none absolute -right-12 -top-16 h-44 w-44 rounded-full bg-primary/10 blur-3xl" />
       <div className="pointer-events-none absolute right-28 top-4 h-24 w-24 rounded-full bg-chart-2/10 blur-3xl" />
 
-      <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-4 min-w-0">
+      <div className="relative flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-4 sm:flex-1 sm:basis-[32rem]">
           <span className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-chart-2 text-primary-foreground shadow-lg shadow-primary/25 ring-1 ring-white/25">
             <Icon className="h-6 w-6" />
           </span>

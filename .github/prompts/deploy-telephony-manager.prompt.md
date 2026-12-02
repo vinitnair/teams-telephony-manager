@@ -158,9 +158,9 @@ pwsh ./scripts/share-app.ps1 -AppId "<app-id>" -EnvId "<environment-id>" -Princi
 
 ## Step 8: Azure Automation runbooks
 
-If I provided an Automation account, deploy the eight **PowerShell 7.2** runbooks
+If I provided an Automation account, deploy the eleven **PowerShell 7.2** runbooks
 under [runbooks/](../../runbooks/README.md) (`TTM-PSTNAssignment`,
-`TTM-PSTNUnassignment`, `Add-NewPhoneNumbers`, and the five `Export-*` runbooks)
+`TTM-PSTNUnassignment`, `TTM-ReleasePhoneNumbers`, `TTM-UploadPhoneNumbers`, `TTM-UploadExtensionNumbers`, `TTM-CheckAccess` and the five `Export-*` runbooks)
 into my Automation account, publish them, and confirm the assignment /
 unassignment / import flows target them. Follow
 [docs/AZURE-AUTOMATION.md](../../docs/AZURE-AUTOMATION.md). If I have no Automation

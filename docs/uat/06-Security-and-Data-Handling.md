@@ -1,6 +1,6 @@
 # 06 · Security & Data-Handling Summary
 
-**Product:** Teams Telephony Management v2.0.0
+**Product:** Teams Telephony Management v2.0.1
 **Audience:** Customer security, compliance, and change-advisory teams
 
 This summary describes the solution's identity, data-flow, storage, and

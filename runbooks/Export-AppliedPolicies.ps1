@@ -8,156 +8,460 @@ param(
 
 try {
 
-    # ================================
+    # ============================================================
     # Preferences
-    # ================================
+    # ============================================================
     $ErrorActionPreference = "Stop"
     $ProgressPreference    = "SilentlyContinue"
     $WarningPreference     = "SilentlyContinue"
 
-    # ================================
+    # ============================================================
     # Settings
-    # ================================
+    # ============================================================
     $FolderName = "TeamsTelephonyManagerFiles"
-    $fileName   = "AppliedPolicies.csv"
-    $tempPath   = Join-Path $env:TEMP $fileName
+    $BaseName   = "AppliedPolicies"
 
-    # Get-CsOnlineUser ResultSize cap. Increase if the tenant has more
-    # voice-enabled users than this number.
-    $MaxUsers = 100000
+    $MaxUsers      = 100000
+    $PhonePageSize = 1000
+    $CsvPageSize   = 5000
 
-    # ================================
+    # ============================================================
     # Authentication
-    # ================================
-    Connect-AzAccount      -Identity | Out-Null
+    # ============================================================
+    Write-Output "Connecting to Azure..."
+    Connect-AzAccount -Identity | Out-Null
+
+    Write-Output "Connecting to Microsoft Teams..."
     Connect-MicrosoftTeams -Identity | Out-Null
 
-    # ================================
-    # Retrieve voice-enabled users
-    # ================================
-    # Server-side filter keeps the response small. Only -eq / -ne are
-    # supported inside the -Filter script block on Get-CsOnlineUser.
-    Write-Output "Fetching voice-enabled Teams users (ResultSize=$MaxUsers)"
+    # ============================================================
+    # STEP 1
+    # Retrieve Direct Routing phone assignments in bulk
+    # ============================================================
+    Write-Output "Fetching Direct Routing phone assignments..."
 
-    $users = @(
-        Get-CsOnlineUser -Filter {
-            AccountType            -eq 'User' -and
-            AccountEnabled         -eq $true -and
-            EnterpriseVoiceEnabled -eq $true
-        } -ResultSize $MaxUsers -ErrorAction Stop
-    )
+    $phoneLookup = @{}
+    $lastNumber = $null
+    $totalPhoneAssignments = 0
 
-    Write-Output "Total Users Retrieved: $($users.Count)"
+    # Numbers come back in ascending order, so each request asks for the numbers after the last one seen
+    # instead of skipping ahead: a skip gets slower the deeper it goes, "numbers after X" does not.
+    do {
 
-    # Truncation guard. If the response equals the cap the result was likely
-    # truncated. Fail loudly so the operator can bump the cap.
-    if ($users.Count -ge $MaxUsers) {
-        throw "Result set reached the ResultSize cap ($MaxUsers). Data may be truncated. Increase `$MaxUsers."
-    }
+        Write-Output "Fetching phone assignments after $(if ($lastNumber) { $lastNumber } else { 'the start' }) Top=$PhonePageSize"
 
-    # ================================
-    # Project to 4-column CSV shape
-    # ================================
-    # Policy properties on Get-CsOnlineUser are objects with a .Name property
-    # when a custom policy is assigned, and $null when the user inherits the
-    # global (Org-wide default) policy. Flatten to plain strings for CSV.
-    # Column order MUST be Identity, TelephoneNumber, TenantDialPlan,
-    # OnlineVoiceRoutingPolicy, TeamsCallingPolicy - the importer reads these
-    # by position. TelephoneNumber is derived from LineURI (tel: prefix and
-    # any ;ext= suffix stripped) so it matches the phone-number alternate key.
-    # The leading "+" (E.164) is preserved/enforced so it matches the
-    # vn_telephonenumber key exactly.
-    $rows = foreach ($u in $users) {
+        $phonePage = @(
+            if ($lastNumber) {
+                Get-CsPhoneNumberAssignment `
+                    -NumberType DirectRouting `
+                    -PstnAssignmentStatus UserAssigned `
+                    -TelephoneNumberGreaterThan $lastNumber `
+                    -Top $PhonePageSize `
+                    -ErrorAction Stop
+            }
+            else {
+                Get-CsPhoneNumberAssignment `
+                    -NumberType DirectRouting `
+                    -PstnAssignmentStatus UserAssigned `
+                    -Top $PhonePageSize `
+                    -ErrorAction Stop
+            }
+        )
 
-        $pna = Get-CsPhoneNumberAssignment -AssignedPstnTargetId $u.Identity | Select-Object TelephoneNumber, NumberType
+        if ($phonePage.Count -gt 0) {
+            $newLast = "$($phonePage[-1].TelephoneNumber)"
+            if (-not $newLast -or ($lastNumber -and $newLast -ceq $lastNumber)) {
+                throw "Teams did not advance past '$lastNumber'; stopping instead of repeating the same page."
+            }
+            $lastNumber = $newLast
+        }
+        foreach ($phone in $phonePage) {
 
-        if ($pna.NumberType -eq 'DirectRouting' -and (-not [string]::IsNullOrEmpty($pna.TelephoneNumber))) {
-            # Normalize to E.164 with a leading "+" so it matches the
-            # vn_telephonenumber alternate key in the Phone Numbers table.
-            $tn = (("$($pna.TelephoneNumber)") -replace '^tel:', '')
-            if ($tn -and -not $tn.StartsWith('+')) { $tn = "+$tn" }
+            if (
+                [string]::IsNullOrWhiteSpace("$($phone.AssignedPstnTargetId)") -or
+                [string]::IsNullOrWhiteSpace("$($phone.TelephoneNumber)")
+            ) {
+                continue
+            }
 
-            [PSCustomObject][ordered]@{
-                Identity                 = "$($u.Identity)"
-                TelephoneNumber          = $tn
-                TenantDialPlan           = if ($u.TenantDialPlan)           { "$($u.TenantDialPlan.Name)" }           else { "" }
-                OnlineVoiceRoutingPolicy = if ($u.OnlineVoiceRoutingPolicy) { "$($u.OnlineVoiceRoutingPolicy.Name)" } else { "" }
-                TeamsCallingPolicy       = if ($u.TeamsCallingPolicy)       { "$($u.TeamsCallingPolicy.Name)" }       else { "" }
+            $targetId = "$($phone.AssignedPstnTargetId)".ToLowerInvariant()
+
+            # Prefer Primary assignment if multiple numbers exist
+            if (
+                -not $phoneLookup.ContainsKey($targetId) -or
+                "$($phone.AssignmentCategory)" -eq "Primary"
+            ) {
+
+                $tn = "$($phone.TelephoneNumber)"
+
+                # Normalize phone number. An extension stays part of the number, so each extension keeps its own policies.
+                $tn = $tn -replace '^tel:', ''
+
+                if ($tn -and -not $tn.StartsWith('+')) {
+                    $tn = "+$tn"
+                }
+
+                $phoneLookup[$targetId] = $tn
             }
         }
+
+        $totalPhoneAssignments += $phonePage.Count
+
+        Write-Output "Phone assignments retrieved so far: $totalPhoneAssignments"
+
     }
+    while ($phonePage.Count -eq $PhonePageSize)
 
-    $rows = $rows | Sort-Object Identity
+    $phonePage = $null
 
-    # ================================
-    # Build records
-    # ================================
-    $records  = @($rows)
-    $BaseName = "AppliedPolicies"
+    Write-Output "Total Direct Routing phone assignments: $totalPhoneAssignments"
+    Write-Output "Phone lookup entries: $($phoneLookup.Count)"
 
-    # ================================
-    # Sanitize free-text columns (strip comma / quote / CR / LF so the
-    # importer's naive CSV split stays column-aligned)
-    # ================================
-    foreach ($rec in $records) {
-        foreach ($prop in $rec.PSObject.Properties) {
-            if ($null -eq $prop.Value) { $prop.Value = ''; continue }
-            $prop.Value = (("$($prop.Value)") -replace '[\r\n,"]', ' ').Trim()
+    # ============================================================
+    # STEP 2
+    # Retrieve the Teams accounts that can hold a number
+    # ============================================================
+    # Ordinary users are limited to Enterprise Voice users. Meeting-room and resource accounts are read without
+    # that limit, and disabled accounts that still hold a number are kept, because the Teams admin center shows
+    # their policies too. The join below keeps only accounts that really hold a Direct Routing number.
+    Write-Output "Fetching Teams accounts..."
+
+    $usersById = @{}
+    $typeCounts = [ordered]@{}
+    $sources = @(
+        @{ Type = 'User';            Required = $true;  Read = { Get-CsOnlineUser -Filter { AccountType -eq 'User' -and EnterpriseVoiceEnabled -eq $true } -ResultSize $MaxUsers -ErrorAction Stop } },
+        @{ Type = 'MeetingRoom';     Required = $false; Read = { Get-CsOnlineUser -Filter { AccountType -eq 'MeetingRoom' } -ResultSize $MaxUsers -ErrorAction Stop } },
+        @{ Type = 'ResourceAccount'; Required = $false; Read = { Get-CsOnlineUser -Filter { AccountType -eq 'ResourceAccount' } -ResultSize $MaxUsers -ErrorAction Stop } }
+    )
+    foreach ($source in $sources) {
+        try {
+            $found = @(& $source.Read)
+        }
+        catch {
+            if ($source.Required) { throw }
+            Write-Output "  Account type $($source.Type) could not be read and is skipped: $($_.Exception.Message)"
+            continue
+        }
+        if ($found.Count -ge $MaxUsers) {
+            throw "Result set for account type $($source.Type) reached the ResultSize cap ($MaxUsers). Increase `$MaxUsers."
+        }
+        $typeCounts[$source.Type] = $found.Count
+        foreach ($account in $found) {
+            $key = "$($account.Identity)".ToLowerInvariant()
+            if ($key -and -not $usersById.ContainsKey($key)) { $usersById[$key] = $account }
         }
     }
+    $users = @($usersById.Values)
 
-    # ================================
-    # Acquire Graph Token + resolve SharePoint drive
-    # ================================
-    $token = (Get-AzAccessToken -ResourceUrl "https://graph.microsoft.com").Token
-    if (-not $token) { throw "Failed to acquire Microsoft Graph token." }
+    Write-Output ("Teams accounts retrieved: {0} ({1})" -f $users.Count, (($typeCounts.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', '))
 
-    $headers = @{ Authorization = "Bearer $token"; "Content-Type" = "application/json" }
+    # ============================================================
+    # STEP 3
+    # Join Teams users with phone assignments in memory
+    # ============================================================
+    Write-Output "Building records..."
+
+    $records = [System.Collections.Generic.List[object]]::new()
+    $matchedTargets = [System.Collections.Generic.HashSet[string]]::new()
+
+    foreach ($u in $users) {
+
+        # Identity must remain GUID
+        $userId = "$($u.Identity)"
+
+        if ([string]::IsNullOrWhiteSpace($userId)) {
+            continue
+        }
+
+        $lookupKey = $userId.ToLowerInvariant()
+
+        # Only include users with Direct Routing assignment
+        if (-not $phoneLookup.ContainsKey($lookupKey)) {
+            continue
+        }
+
+        $telephoneNumber = $phoneLookup[$lookupKey]
+        [void]$matchedTargets.Add($lookupKey)
+        # ========================================================
+        # Policy values
+        # These are returned directly as strings
+        # ========================================================
+        $tenantDialPlan = if ($null -ne $u.TenantDialPlan) {
+            "$($u.TenantDialPlan)"
+        }
+        else {
+            ""
+        }
+
+        $voiceRoutingPolicy = if ($null -ne $u.OnlineVoiceRoutingPolicy) {
+            "$($u.OnlineVoiceRoutingPolicy)"
+        }
+        else {
+            ""
+        }
+
+        $teamsCallingPolicy = if ($null -ne $u.TeamsCallingPolicy) {
+            "$($u.TeamsCallingPolicy)"
+        }
+        else {
+            ""
+        }
+
+        # ========================================================
+        # Preserve original Identity GUID
+        # ========================================================
+        $identity = "$($u.Identity)"
+
+        # ========================================================
+        # Sanitize values for CSV
+        # ========================================================
+        $identity = (
+            $identity -replace '[\r\n,"]', ' '
+        ).Trim()
+
+        $telephoneNumber = (
+            $telephoneNumber -replace '[\r\n,"]', ' '
+        ).Trim()
+
+        $tenantDialPlan = (
+            $tenantDialPlan -replace '[\r\n,"]', ' '
+        ).Trim()
+
+        $voiceRoutingPolicy = (
+            $voiceRoutingPolicy -replace '[\r\n,"]', ' '
+        ).Trim()
+
+        $teamsCallingPolicy = (
+            $teamsCallingPolicy -replace '[\r\n,"]', ' '
+        ).Trim()
+
+        $records.Add(
+            [PSCustomObject][ordered]@{
+                Identity                 = $identity
+                TelephoneNumber          = $telephoneNumber
+                TenantDialPlan           = $tenantDialPlan
+                OnlineVoiceRoutingPolicy = $voiceRoutingPolicy
+                TeamsCallingPolicy       = $teamsCallingPolicy
+            }
+        )
+    }
+
+    Write-Output "Total Direct Routing records created: $($records.Count)"
+
+    # Numbers whose holder was not found among the accounts above. Their policies cannot be exported, so they are
+    # named here instead of being dropped silently.
+    $unmatched = @($phoneLookup.Keys | Where-Object { -not $matchedTargets.Contains($_) })
+    Write-Output "Numbers held by an account that was not read: $($unmatched.Count)"
+    if ($unmatched.Count) {
+        Write-Output ("  first holders: " + (($unmatched | Select-Object -First 10) -join ', '))
+    }
+
+    # Free memory
+    $users = $null
+
+    # ============================================================
+    # Optional sorting
+    # Uncomment only if downstream processing requires sorted data
+    # ============================================================
+    # $records = [System.Collections.Generic.List[object]](
+    #     $records | Sort-Object Identity
+    # )
+
+    # ============================================================
+    # STEP 4
+    # Acquire Microsoft Graph token
+    # ============================================================
+    Write-Output "Acquiring Microsoft Graph token..."
+
+    $tokenResponse = Get-AzAccessToken `
+        -ResourceUrl "https://graph.microsoft.com"
+
+    $token = $tokenResponse.Token
+
+    if (-not $token) {
+        throw "Failed to acquire Microsoft Graph token."
+    }
+
+    $headers = @{
+        Authorization  = "Bearer $token"
+        "Content-Type" = "application/json"
+    }
+
+    # ============================================================
+    # Resolve SharePoint site
+    # ============================================================
+    Write-Output "Resolving SharePoint site..."
 
     $spSiteUri = [System.Uri]$SharePointSiteURL
-    $siteIdUri = "https://graph.microsoft.com/v1.0/sites/$($spSiteUri.Host):$($spSiteUri.AbsolutePath)?`$select=id"
-    $siteId    = (Invoke-RestMethod -Method GET -Uri $siteIdUri -Headers $headers -ErrorAction Stop).id
-    if (-not $siteId) { throw "Unable to resolve SharePoint Site ID." }
+    $sitePath  = $spSiteUri.AbsolutePath.TrimEnd('/')
 
-    $docLibDrives  = Invoke-RestMethod -Method GET -Uri "https://graph.microsoft.com/v1.0/sites/$siteId/drives?`$select=id,name" -Headers $headers -ErrorAction Stop
-    $docLibDriveId = ($docLibDrives.value | Where-Object { $_.name -eq $DocLib }).id
-    if (-not $docLibDriveId) { throw "Document library '$DocLib' not found." }
+    $siteIdUri =
+        "https://graph.microsoft.com/v1.0/sites/" +
+        "$($spSiteUri.Host):$sitePath" +
+        "?`$select=id"
 
-    $folderEsc     = [Uri]::EscapeDataString($FolderName)
-    $uploadHeaders = @{ Authorization = "Bearer $token"; "Content-Type" = "application/octet-stream" }
+    $siteResponse = Invoke-RestMethod `
+        -Method GET `
+        -Uri $siteIdUri `
+        -Headers $headers `
+        -ErrorAction Stop
+
+    $siteId = $siteResponse.id
+
+    if (-not $siteId) {
+        throw "Unable to resolve SharePoint Site ID."
+    }
+
+    Write-Output "SharePoint Site ID resolved."
+
+    # ============================================================
+    # Resolve document library
+    # ============================================================
+    Write-Output "Resolving document library '$DocLib'..."
+
+    $docLibDrives = Invoke-RestMethod `
+        -Method GET `
+        -Uri "https://graph.microsoft.com/v1.0/sites/$siteId/drives?`$select=id,name" `
+        -Headers $headers `
+        -ErrorAction Stop
+
+    $docLibDriveId = (
+        $docLibDrives.value |
+            Where-Object { $_.name -eq $DocLib } |
+            Select-Object -First 1
+    ).id
+
+    if (-not $docLibDriveId) {
+        throw "Document library '$DocLib' not found."
+    }
+
+    Write-Output "Document library resolved."
+
+    # ============================================================
+    # Upload helper
+    # ============================================================
+    $folderEsc = [Uri]::EscapeDataString($FolderName)
+
+    $uploadHeaders = @{
+        Authorization  = "Bearer $token"
+        "Content-Type" = "application/octet-stream"
+    }
 
     function Send-FileToSharePoint {
-        param([string]$Name, [string]$Path)
+
+        param(
+            [Parameter(Mandatory = $true)]
+            [string] $Name,
+
+            [Parameter(Mandatory = $true)]
+            [string] $Path
+        )
+
         $fileEsc = [Uri]::EscapeDataString($Name)
-        $uri   = "https://graph.microsoft.com/v1.0/drives/$docLibDriveId/root:/$folderEsc/${fileEsc}:/content?@microsoft.graph.conflictBehavior=replace"
-        $bytes = [System.IO.File]::ReadAllBytes($Path)
-        Invoke-RestMethod -Method PUT -Uri $uri -Headers $uploadHeaders -Body $bytes -ErrorAction Stop | Out-Null
+
+        $uri =
+            "https://graph.microsoft.com/v1.0/drives/" +
+            "$docLibDriveId/root:/$folderEsc/${fileEsc}:" +
+            "/content?@microsoft.graph.conflictBehavior=replace"
+
+        Invoke-RestMethod `
+            -Method PUT `
+            -Uri $uri `
+            -Headers $uploadHeaders `
+            -InFile $Path `
+            -ErrorAction Stop |
+            Out-Null
+
         Write-Output "Uploaded $Name"
     }
 
-    # ================================
-    # Write paged CSV (<= 5000 rows/page) + manifest, then upload
-    # ================================
-    $pageSize  = 5000
-    $pageFiles = @()
-    for ($i = 0; $i -lt $records.Count; $i += $pageSize) {
-        $end      = [Math]::Min($i + $pageSize - 1, $records.Count - 1)
-        $chunk    = @($records[$i..$end])
-        $idx      = [int]($i / $pageSize) + 1
-        $pageName = "{0}_{1:D4}.csv" -f $BaseName, $idx
+    # ============================================================
+    # STEP 5
+    # Generate CSV pages
+    # ============================================================
+    Write-Output "Generating CSV page files..."
+
+    $pageFiles = [System.Collections.Generic.List[string]]::new()
+
+    for (
+        $start = 0;
+        $start -lt $records.Count;
+        $start += $CsvPageSize
+    ) {
+
+        $count = [Math]::Min(
+            $CsvPageSize,
+            $records.Count - $start
+        )
+
+        $pageIndex = [int]($start / $CsvPageSize) + 1
+
+        $pageName = "{0}_{1:D4}.csv" -f `
+            $BaseName,
+            $pageIndex
+
         $pagePath = Join-Path $env:TEMP $pageName
-        $chunk | Export-Csv -Path $pagePath -NoTypeInformation -Encoding UTF8
-        Send-FileToSharePoint -Name $pageName -Path $pagePath
-        $pageFiles += $pageName
+
+        Write-Output "Creating $pageName with $count records..."
+
+        $chunk = $records.GetRange(
+            $start,
+            $count
+        )
+
+        $chunk |
+            Export-Csv `
+                -Path $pagePath `
+                -NoTypeInformation `
+                -Encoding UTF8
+
+        Send-FileToSharePoint `
+            -Name $pageName `
+            -Path $pagePath
+
+        $pageFiles.Add($pageName)
+
+        Remove-Item `
+            -Path $pagePath `
+            -Force `
+            -ErrorAction SilentlyContinue
+
+        $chunk = $null
     }
 
-    $manifestName  = "{0}_manifest.csv" -f $BaseName
-    $manifestPath  = Join-Path $env:TEMP $manifestName
-    $manifestLines = @('FileName') + $pageFiles
-    Set-Content -Path $manifestPath -Value $manifestLines -Encoding UTF8
-    Send-FileToSharePoint -Name $manifestName -Path $manifestPath
+    # ============================================================
+    # STEP 6
+    # Create manifest
+    # ============================================================
+    $manifestName = "${BaseName}_manifest.csv"
+    $manifestPath = Join-Path $env:TEMP $manifestName
 
-    Write-Output "Manifest $manifestName written with $($pageFiles.Count) page file(s)."
+    $manifestLines = @("FileName") + $pageFiles
+
+    Set-Content `
+        -Path $manifestPath `
+        -Value $manifestLines `
+        -Encoding UTF8
+
+    Send-FileToSharePoint `
+        -Name $manifestName `
+        -Path $manifestPath
+
+    Remove-Item `
+        -Path $manifestPath `
+        -Force `
+        -ErrorAction SilentlyContinue
+
+    # ============================================================
+    # Completed
+    # ============================================================
+    Write-Output "--------------------------------------------"
+    Write-Output "Direct Routing assignments : $totalPhoneAssignments"
+    Write-Output "Records exported           : $($records.Count)"
+    Write-Output "CSV pages                  : $($pageFiles.Count)"
+    Write-Output "Manifest                   : $manifestName"
+    Write-Output "--------------------------------------------"
+
     Write-Output "Success"
 }
 catch {

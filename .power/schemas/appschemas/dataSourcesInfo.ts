@@ -12,62 +12,6 @@ export const dataSourcesInfo = {
     "dataSourceType": "Dataverse",
     "apis": {}
   },
-  "vn_phonenumberses": {
-    "tableId": "",
-    "version": "",
-    "primaryKey": "vn_phonenumbersid",
-    "dataSourceType": "Dataverse",
-    "apis": {}
-  },
-  "vn_recordlocks": {
-    "tableId": "",
-    "version": "",
-    "primaryKey": "vn_recordlockid",
-    "dataSourceType": "Dataverse",
-    "apis": {}
-  },
-  "vn_teamscallingpolicieses": {
-    "tableId": "",
-    "version": "",
-    "primaryKey": "vn_teamscallingpoliciesid",
-    "dataSourceType": "Dataverse",
-    "apis": {}
-  },
-  "vn_telephonyauditassignmentses": {
-    "tableId": "",
-    "version": "",
-    "primaryKey": "vn_telephonyauditassignmentsid",
-    "dataSourceType": "Dataverse",
-    "apis": {}
-  },
-  "vn_telephonycountrycodeses": {
-    "tableId": "",
-    "version": "",
-    "primaryKey": "vn_telephonycountrycodesid",
-    "dataSourceType": "Dataverse",
-    "apis": {}
-  },
-  "vn_telephonylocationses": {
-    "tableId": "",
-    "version": "",
-    "primaryKey": "vn_telephonylocationsid",
-    "dataSourceType": "Dataverse",
-    "apis": {}
-  },
-  "vn_tenantdialplanses": {
-    "tableId": "",
-    "version": "",
-    "primaryKey": "vn_tenantdialplansid",
-    "dataSourceType": "Dataverse",
-    "apis": {}
-  },
-  "vn_voiceroutingpolicieses": {
-    "tableId": "",
-    "version": "",
-    "primaryKey": "vn_voiceroutingpoliciesid",
-    "dataSourceType": "Dataverse",
-    "apis": {}
-  },
   "office365users": {
     "tableId": "",
     "version": "",
@@ -134,7 +78,8 @@ export const dataSourcesInfo = {
             "name": "body",
             "in": "body",
             "required": true,
-            "type": "object"
+            "type": "string",
+            "format": "binary"
           },
           {
             "name": "Content-Type",
@@ -441,7 +386,8 @@ export const dataSourcesInfo = {
             "name": "top",
             "in": "query",
             "required": false,
-            "type": "integer"
+            "type": "integer",
+            "format": "int32"
           }
         ],
         "responseInfo": {
@@ -488,7 +434,8 @@ export const dataSourcesInfo = {
             "name": "top",
             "in": "query",
             "required": false,
-            "type": "integer"
+            "type": "integer",
+            "format": "int32"
           },
           {
             "name": "isSearchTermRequired",
@@ -520,26 +467,6 @@ export const dataSourcesInfo = {
             "type": "void"
           },
           "500": {
-            "type": "void"
-          },
-          "default": {
-            "type": "void"
-          }
-        }
-      },
-      "TestConnection": {
-        "path": "/{connectionId}/testconnection",
-        "method": "GET",
-        "parameters": [
-          {
-            "name": "connectionId",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          }
-        ],
-        "responseInfo": {
-          "200": {
             "type": "void"
           },
           "default": {
@@ -631,7 +558,8 @@ export const dataSourcesInfo = {
             "name": "$top",
             "in": "query",
             "required": false,
-            "type": "integer"
+            "type": "integer",
+            "format": "int32"
           }
         ],
         "responseInfo": {
@@ -731,7 +659,8 @@ export const dataSourcesInfo = {
             "name": "Body",
             "in": "body",
             "required": false,
-            "type": "object"
+            "type": "string",
+            "format": "binary"
           },
           {
             "name": "ContentType",
@@ -780,5 +709,75 @@ export const dataSourcesInfo = {
         }
       }
     }
+  },
+  "vn_inventoryoperationitemses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_inventoryoperationitemsid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_inventoryoperationses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_inventoryoperationsid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_phonenumberses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_phonenumbersid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_recordlocks": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_recordlockid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_teamscallingpolicieses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_teamscallingpoliciesid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_telephonyauditassignmentses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_telephonyauditassignmentsid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_telephonycountrycodeses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_telephonycountrycodesid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_telephonylocationses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_telephonylocationsid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_tenantdialplanses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_tenantdialplansid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
+  },
+  "vn_voiceroutingpolicieses": {
+    "tableId": "",
+    "version": "",
+    "primaryKey": "vn_voiceroutingpoliciesid",
+    "dataSourceType": "Dataverse",
+    "apis": {}
   }
 };

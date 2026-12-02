@@ -1,6 +1,6 @@
 # 02 · UAT Test Plan & Test Scripts
 
-**Product:** Teams Telephony Management v2.0.0
+**Product:** Teams Telephony Management v2.0.1
 **Environment:** Customer UAT (Power Platform)
 **Document status:** Client-ready
 
