@@ -34,10 +34,14 @@ and the [runbooks](runbooks/README.md) updated together.
 
 ## Screenshots
 
-Screenshots live in [docs/screenshots/](docs/screenshots/README.md). They are from an earlier build of the same
-layout; capture your own with sample data (a 1366×768 / 16:9 window matches the images in this repo).
+All screenshots are of the real UI running against fictional Contoso sample data (no tenant data). See
+[docs/screenshots/](docs/screenshots/README.md).
 
-**Dashboard**: inventory KPIs, phone numbers by location, 7‑day activity, and recent assignments.
+**Landing page**
+
+![Landing](docs/screenshots/landing.png)
+
+**Dashboard**: inventory KPIs, phone numbers by location, 7-day activity, and recent assignments.
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
@@ -45,7 +49,19 @@ layout; capture your own with sample data (a 1366×768 / 16:9 window matches the
 
 ![Phone Number Management](docs/screenshots/phone-numbers.png)
 
-**Assignment History**: searchable, filterable, sortable audit trail.
+**Extension numbers**: a base number with its extensions, each with its own Remove action.
+
+![Extension numbers](docs/screenshots/phone-numbers-extensions.png)
+
+**Request offboarding**: remove one or many numbers or extensions, with a reason and confirmation.
+
+![Request offboarding](docs/screenshots/offboarding-request.png)
+
+**Add numbers**: add a range or upload a file of numbers to the inventory.
+
+![Add numbers](docs/screenshots/add-numbers.png)
+
+**Assignment History**: searchable, filterable audit trail labelled Assignment or Unassignment.
 
 ![Assignment History](docs/screenshots/history.png)
 
