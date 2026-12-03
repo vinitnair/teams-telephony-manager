@@ -5,7 +5,7 @@ Telephony Manager app, for easy deployment into a new environment.
 
 | File | Solution unique name | Version | Type |
 | --- | --- | --- | --- |
-| `TeamsTelephonyManagerSolution_unmanaged.zip` | `TeamsTelephonyManagerSolution` | 2.0.1.0 | Unmanaged |
+| `TeamsTelephonyManagerSolution_unmanaged.zip` | `TeamsTelephonyManagerSolution` | 2.0.1.1 | Unmanaged |
 
 > Contains six cloud flows, ten tables, the security role and the built code app. The app inside the package carries the
 > generic sample branding; rebuild and push the source in this repo to use your own. Update the runbooks in
